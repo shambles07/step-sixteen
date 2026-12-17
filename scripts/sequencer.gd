@@ -1,0 +1,1107 @@
+extends Control
+## The drum sequencer screen. It owns the pattern and the UI, and hands sound
+## work to DrumEngine (playback and mixing) and DrumSynth (making the sounds).
+##
+## Ways to enter notes:
+## - Click step buttons for the selected instrument.
+## - Play drums on the keyboard (A S D F G H J K; L selects the accent row).
+##   Shift + a pad key selects that pad without playing it.
+## - Step input: each key press writes a hit at the cursor and moves on.
+##   ' writes a rest, ; writes a tie, the arrow keys move the cursor, and
+##   holding Option adds a hit without moving (for stacking drums).
+## - Live recording: press Record and play along; taps snap to the nearest step.
+## - Step keys: 1-8 and Q-I toggle steps 1-16 of the selected drum.
+## - Mode keys: Z = Record, X = Step Input, C = Metronome, Space = Start/Stop.
+##
+## "Accent" sits in the instrument row but is not a drum: its steps make every
+## hit on that step louder.
+##
+## Effects: each drum has Reverb and Delay sends; the reverb and delay
+## themselves are shared. The OLED screen in the header shows whatever knob
+## is being turned. Press ? (Shift + /) for the list of keyboard shortcuts.
+
+const DrumSynth := preload("res://scripts/drum-synth.gd")
+const DrumEngine := preload("res://scripts/drum-engine.gd")
+const PatternStore := preload("res://scripts/pattern-store.gd")
+const Knob := preload("res://scripts/knob.gd")
+const Oled := preload("res://scripts/oled.gd")
+const TapeDelay := preload("res://scripts/tape-delay.gd")
+const Step := DrumEngine.Step
+
+const STEP_COUNT := 16
+const STEPS_PER_BEAT := 4
+const DEFAULT_TEMPO := 120.0
+const DEFAULT_MASTER := 0.6
+const DEFAULT_ACCENT_AMOUNT := 0.5
+const DEFAULT_EFFECTS := {
+    "reverb_decay": 0.5,
+    "reverb_color": 0.0,
+    "delay_division": TapeDelay.DEFAULT_DIVISION,
+    "delay_feedback": 0.4,
+}
+const ACCENT_ID := "accent"
+const BASE_WINDOW_SIZE := Vector2(1240, 920)
+const ZOOM_LEVELS := [0.75, 1.0, 1.25, 1.5, 2.0]
+const SETTINGS_PATH := "user://settings.cfg"
+const ACCENT_KEY := KEY_L
+const TIE_KEY := KEY_SEMICOLON
+const REST_KEY := KEY_APOSTROPHE
+const RECORD_KEY := KEY_Z
+const STEP_INPUT_KEY := KEY_X
+const METRONOME_KEY := KEY_C
+## Physical keys that toggle steps 1-16 of the selected drum.
+const STEP_KEYS := [
+    KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8,
+    KEY_Q, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y, KEY_U, KEY_I,
+]
+
+## `key` is the physical key that plays the drum, so it works on any layout.
+const INSTRUMENTS := [
+    {"id": "kick", "name": "Kick", "key": KEY_A},
+    {"id": "snare", "name": "Snare", "key": KEY_S},
+    {"id": "low_tom", "name": "Low Tom", "key": KEY_D},
+    {"id": "high_tom", "name": "High Tom", "key": KEY_F},
+    {"id": "rimshot", "name": "Rimshot", "key": KEY_G},
+    {"id": "clap", "name": "Clap", "key": KEY_H},
+    {"id": "closed_hat", "name": "Closed Hat", "key": KEY_J},
+    {"id": "open_hat", "name": "Open Hat", "key": KEY_K},
+]
+
+## Each group of four steps gets its own color, so beats are easy to read.
+const GROUP_COLORS := [
+    Color("d9452b"),
+    Color("e8892a"),
+    Color("e9c84a"),
+    Color("ece3cf"),
+]
+const LED_OFF := Color("3a2a26")
+const LED_ON := Color("ff3b26")
+const LED_PLAYHEAD := Color("fff2b0")
+const CURSOR_COLOR := Color("5cc8ff")
+const LABEL_COLOR := Color("b3a99b")
+
+## Springy animations ("pops"): how stiff and how damped the springs are. The
+## math runs in small fixed slices, so it looks the same at 60 Hz or 240 Hz.
+const SPRING_STIFFNESS := 420.0
+const SPRING_DAMPING := 15.0
+const SPRING_SLICE := 1.0 / 240.0
+## How quickly the playhead's glow fades from a step (per second).
+const GLOW_FADE := 7.0
+
+## Shown in the ? panel: [keys, what they do].
+const SHORTCUTS := [
+    ["Space", "Start / stop"],
+    ["Z", "Record on / off"],
+    ["X", "Step input on / off"],
+    ["C", "Metronome on / off"],
+    ["A S D F G H J K", "Play a drum and select it"],
+    ["L", "Select the accent row"],
+    ["Shift + pad key", "Select a pad without playing it"],
+    ["1-8, Q-I", "Toggle steps 1-16"],
+    ["'", "Rest (step input)"],
+    [";", "Tie (step input)"],
+    ["Left / Right", "Move the cursor (step input)"],
+    ["Option + pad key", "Add a hit without moving (step input)"],
+    ["?", "Show or hide this list"],
+    ["Esc", "Close this list"],
+]
+const KNOB_TIPS := [
+    ["Drag up / down", "Turn a knob (hold Shift for fine)"],
+    ["Scroll", "Turn a knob one step"],
+    ["Double-click", "Reset a knob"],
+    ["Up / Down", "In a value box: 1 step (Cmd 5, Shift 10)"],
+]
+
+@onready var _audio_player: AudioStreamPlayer = %AudioPlayer
+@onready var _reverb_player: AudioStreamPlayer = %ReverbPlayer
+@onready var _oled: Oled = %Oled
+@onready var _shortcuts_button: Button = %ShortcutsButton
+@onready var _effects_row: HBoxContainer = %EffectsRow
+@onready var _play_button: Button = %PlayButton
+@onready var _record_button: Button = %RecordButton
+@onready var _metronome_button: Button = %MetronomeButton
+@onready var _step_input_button: Button = %StepInputButton
+@onready var _clear_button: Button = %ClearButton
+@onready var _clear_all_button: Button = %ClearAllButton
+@onready var _swing_slider: HSlider = %SwingSlider
+@onready var _swing_value: Label = %SwingValue
+@onready var _tempo_slider: HSlider = %TempoSlider
+@onready var _tempo_value: Label = %TempoValue
+@onready var _zoom_option: OptionButton = %ZoomOption
+@onready var _instrument_row: HBoxContainer = %InstrumentRow
+@onready var _step_row: HBoxContainer = %StepRow
+@onready var _rest_button: Button = %RestButton
+@onready var _tie_button: Button = %TieButton
+@onready var _knob_row: HBoxContainer = %KnobRow
+@onready var _reset_sound_button: Button = %ResetSoundButton
+@onready var _master_knob: Knob = %MasterKnob
+@onready var _pattern_name_edit: LineEdit = %PatternNameEdit
+@onready var _save_button: Button = %SaveButton
+@onready var _pattern_list: OptionButton = %PatternList
+@onready var _load_button: Button = %LoadButton
+@onready var _delete_button: Button = %DeleteButton
+@onready var _confirm_dialog: ConfirmationDialog = %ConfirmDialog
+
+## instrument id -> Array[int] of STEP_COUNT Step values.
+var _pattern := {}
+## Step.HIT or Step.OFF for each step; shared by all drums.
+var _accents: Array[int] = []
+## instrument id -> {knob id: 0..1}.
+var _sound_settings := {}
+## instrument id -> {"reverb": 0..1, "delay": 0..1}. The engine reads this too.
+var _sends := {}
+var _send_title: Label
+var _send_knobs := {}
+## "reverb_decay", "reverb_color", "delay_division", "delay_feedback" -> Knob.
+var _effect_knobs := {}
+var _shortcuts_overlay: ColorRect
+## Control -> [offset, speed, kind] for the springy animations.
+var _springs := {}
+## How brightly each step still glows from the playhead passing (0..1).
+var _step_glow: Array[float] = []
+var _time := 0.0
+## What the confirmation dialog does when the player clicks OK.
+var _on_confirmed := Callable()
+var _selected_instrument: String = INSTRUMENTS[0]["id"]
+var _engine: DrumEngine
+var _instrument_buttons := {}
+var _step_buttons: Array[Button] = []
+var _step_leds: Array[ColorRect] = []
+var _step_cursors: Array[ColorRect] = []
+var _playhead_step := -1
+var _is_recording := false
+var _step_input_enabled := false
+var _cursor_step := 0
+## instrument id -> WorkerThreadPool task id, for sounds being rebuilt now.
+var _builds_running := {}
+## Instruments whose knobs moved again while their rebuild was running.
+var _builds_pending := {}
+
+
+func _ready() -> void:
+    for instrument in INSTRUMENTS:
+        var row: Array[int] = []
+        row.resize(STEP_COUNT)
+        row.fill(Step.OFF)
+        _pattern[instrument["id"]] = row
+        _sound_settings[instrument["id"]] = DrumSynth.default_parameters(instrument["id"])
+        _sends[instrument["id"]] = {"reverb": 0.0, "delay": 0.0}
+
+    _accents.resize(STEP_COUNT)
+    _accents.fill(Step.OFF)
+    _step_glow.resize(STEP_COUNT)
+    _step_glow.fill(0.0)
+    _engine = DrumEngine.new(_audio_player, _reverb_player, _pattern, _accents, STEP_COUNT)
+    _engine.accent_amount = DEFAULT_ACCENT_AMOUNT
+    _engine.sends = _sends
+    for instrument in INSTRUMENTS:
+        _rebuild_sound(instrument["id"])
+
+    _build_instrument_buttons()
+    _build_step_buttons()
+    _build_zoom_options()
+    _build_effects_row()
+    _build_shortcuts_panel()
+    _connect_controls()
+    _apply_effects(DEFAULT_EFFECTS)
+
+    _master_knob.set_value_no_signal(DEFAULT_MASTER)
+    _engine.master_gain = DEFAULT_MASTER
+    _tempo_slider.value = DEFAULT_TEMPO
+    _on_tempo_changed(DEFAULT_TEMPO)
+    _select_instrument(_selected_instrument)
+    _refresh_pattern_list()
+    _set_step_input(false)
+    _set_status("Click steps or play A S D F G H J K. Space starts. Press ? for all shortcuts.")
+
+
+func _process(delta: float) -> void:
+    _time += delta
+    _engine.fill()
+    var heard := _engine.heard_step()
+    if heard != _playhead_step:
+        _playhead_step = heard
+        if heard >= 0:
+            _on_step_heard(heard)
+        _refresh_steps()
+    _animate(delta)
+    _oled.home["tempo"] = _tempo_slider.value
+    _oled.home["step"] = _playhead_step
+    _oled.home["playing"] = _engine.is_playing
+    _oled.home["recording"] = _is_recording
+
+
+func _input(event: InputEvent) -> void:
+    var focused := get_viewport().gui_get_focus_owner()
+    var typing := focused is LineEdit
+
+    # Clicking anywhere outside a text box finishes editing it.
+    var click := event as InputEventMouseButton
+    if typing and click and click.pressed and not focused.get_global_rect().has_point(click.position):
+        focused.release_focus()
+
+    # Keyboard shortcuts, but not while typing in a text box.
+    var key := event as InputEventKey
+    if key == null or not key.pressed or key.echo or typing or key.is_command_or_control_pressed():
+        return
+    var handled := true
+    var pressed_key := key.physical_keycode
+    var question_mark := pressed_key == KEY_SLASH and key.shift_pressed
+    if _shortcuts_overlay.visible:
+        # While the list is open, keys only close it.
+        if question_mark or pressed_key == KEY_ESCAPE:
+            _shortcuts_overlay.visible = false
+    elif question_mark:
+        _toggle_shortcuts()
+    elif pressed_key == KEY_SPACE:
+        _toggle_playback()
+    elif pressed_key == RECORD_KEY:
+        _record_button.button_pressed = not _record_button.button_pressed
+    elif pressed_key == STEP_INPUT_KEY:
+        _step_input_button.button_pressed = not _step_input_button.button_pressed
+    elif pressed_key == METRONOME_KEY:
+        _metronome_button.button_pressed = not _metronome_button.button_pressed
+    elif _step_input_enabled and pressed_key == REST_KEY:
+        _write_step_input(Step.REST, true)
+    elif _step_input_enabled and pressed_key == TIE_KEY:
+        _write_step_input(Step.TIE, true)
+    elif _step_input_enabled and pressed_key == KEY_LEFT:
+        _move_cursor(-1)
+    elif _step_input_enabled and pressed_key == KEY_RIGHT:
+        _move_cursor(1)
+    elif pressed_key in STEP_KEYS:
+        _on_step_clicked(STEP_KEYS.find(pressed_key))
+    else:
+        handled = _play_pad_key(pressed_key, key.shift_pressed, key.alt_pressed)
+    if handled:
+        get_viewport().set_input_as_handled()
+
+
+# --- Building the UI ---------------------------------------------------------
+
+
+func _connect_controls() -> void:
+    _play_button.pressed.connect(_toggle_playback)
+    _record_button.toggled.connect(_on_record_toggled)
+    _metronome_button.toggled.connect(func(is_on: bool) -> void: _engine.metronome_enabled = is_on)
+    _step_input_button.toggled.connect(_set_step_input)
+    _clear_button.pressed.connect(_clear_selected_instrument)
+    _clear_all_button.pressed.connect(_ask_confirmation.bind("Clear every step of every drum?", _clear_all))
+    _shortcuts_button.pressed.connect(_toggle_shortcuts)
+    _swing_slider.value_changed.connect(_on_swing_changed)
+    for slider: HSlider in [_tempo_slider, _swing_slider]:
+        slider.gui_input.connect(_on_slider_pan.bind(slider))
+    _tempo_slider.value_changed.connect(_on_tempo_changed)
+    _zoom_option.item_selected.connect(_on_zoom_selected)
+    _rest_button.pressed.connect(_write_step_input.bind(Step.REST, true))
+    _tie_button.pressed.connect(_write_step_input.bind(Step.TIE, true))
+    _reset_sound_button.pressed.connect(_reset_selected_sound)
+    _master_knob.value_changed.connect(func(value: float) -> void: _engine.master_gain = value)
+    _master_knob.value_changed.connect(func(_value: float) -> void: _oled.show_parameter("Master", _master_knob.value_text(), _master_knob.value))
+    _save_button.pressed.connect(_save_pattern)
+    _pattern_name_edit.text_submitted.connect(func(_text: String) -> void: _save_pattern())
+    _load_button.pressed.connect(_load_selected_pattern)
+    _delete_button.pressed.connect(_ask_delete_pattern)
+    _confirm_dialog.confirmed.connect(func() -> void: _on_confirmed.call())
+
+
+func _build_instrument_buttons() -> void:
+    var group := ButtonGroup.new()
+    for instrument in INSTRUMENTS:
+        var button := Button.new()
+        button.toggle_mode = true
+        button.button_group = group
+        button.custom_minimum_size = Vector2(120, 48)
+        button.focus_mode = Control.FOCUS_NONE
+        _style_button(button, Color("4a4440"), Color("d8cfc0"), Color("1c1917"))
+        button.pressed.connect(_on_instrument_clicked.bind(instrument["id"]))
+        _instrument_row.add_child(button)
+        _instrument_buttons[instrument["id"]] = button
+
+    var accent_button := Button.new()
+    accent_button.toggle_mode = true
+    accent_button.button_group = group
+    accent_button.custom_minimum_size = Vector2(100, 48)
+    accent_button.focus_mode = Control.FOCUS_NONE
+    _style_button(accent_button, Color("5a2620"), Color("ff6a4d"), Color("1c1917"))
+    accent_button.pressed.connect(_select_instrument.bind(ACCENT_ID))
+    _instrument_row.add_child(accent_button)
+    _instrument_buttons[ACCENT_ID] = accent_button
+    _refresh_instrument_labels()
+
+
+func _build_step_buttons() -> void:
+    for step in STEP_COUNT:
+        var cell := VBoxContainer.new()
+        cell.alignment = BoxContainer.ALIGNMENT_CENTER
+        cell.add_theme_constant_override("separation", 6)
+
+        var led := ColorRect.new()
+        led.custom_minimum_size = Vector2(14, 14)
+        led.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+        cell.add_child(led)
+
+        var button := Button.new()
+        button.toggle_mode = true
+        button.custom_minimum_size = Vector2(60, 84)
+        button.focus_mode = Control.FOCUS_NONE
+        var group_color: Color = GROUP_COLORS[step / STEPS_PER_BEAT]
+        _style_button(button, group_color.darkened(0.55), group_color, Color("1c1917"))
+        button.pressed.connect(_on_step_clicked.bind(step))
+        cell.add_child(button)
+
+        # The keyboard key for this step, small in the corner.
+        var key_label := Label.new()
+        key_label.text = OS.get_keycode_string(STEP_KEYS[step])
+        key_label.position = Vector2(6, 3)
+        key_label.add_theme_font_size_override("font_size", 11)
+        # Mid-grey reads on both the dark (off) and bright (on) step colors.
+        key_label.add_theme_color_override("font_color", Color(0.5, 0.47, 0.44))
+        key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+        button.add_child(key_label)
+
+        # Shows where step input will write next.
+        var cursor := ColorRect.new()
+        cursor.custom_minimum_size = Vector2(60, 4)
+        cursor.color = CURSOR_COLOR
+        cell.add_child(cursor)
+
+        # A little extra gap after every group of four.
+        if step > 0 and step % STEPS_PER_BEAT == 0:
+            var spacer := Control.new()
+            spacer.custom_minimum_size = Vector2(10, 0)
+            _step_row.add_child(spacer)
+        _step_row.add_child(cell)
+        _step_buttons.append(button)
+        _step_leds.append(led)
+        _step_cursors.append(cursor)
+
+
+## Shows the knobs for the selected instrument.
+func _build_knobs() -> void:
+    for child in _knob_row.get_children():
+        child.queue_free()
+    _reset_sound_button.disabled = _selected_instrument == ACCENT_ID
+    _refresh_send_knobs()
+    var pad_name := _pad_name(_selected_instrument)
+    if _selected_instrument == ACCENT_ID:
+        _knob_row.add_child(_make_knob("Amount", DEFAULT_ACCENT_AMOUNT, _engine.accent_amount,
+            func(value: float) -> void: _engine.accent_amount = value, "Accent · Amount"))
+        return
+    var settings: Dictionary = _sound_settings[_selected_instrument]
+    for parameter: Dictionary in DrumSynth.PARAMETERS[_selected_instrument]:
+        _knob_row.add_child(_make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
+            _on_knob_changed.bind(_selected_instrument, parameter["id"]), "%s · %s" % [pad_name, parameter["name"]]))
+    _build_fx_controls(settings)
+
+
+## Makes a knob that also shows itself on the OLED when turned. `options` sets
+## knob properties (such as "unit_max" or "labels") before the value goes in.
+## `graphic` picks the OLED picture: "decay", "delay" or "" for a level bar.
+func _make_knob(label_text: String, default: float, value: float, on_change: Callable,
+        oled_title: String, options: Dictionary = {}, graphic: String = "") -> Knob:
+    var knob := Knob.new()
+    knob.label = label_text
+    knob.default_value = default
+    for property: String in options:
+        knob.set(property, options[property])
+    knob.set_value_no_signal(value)
+    knob.value_changed.connect(on_change)
+    knob.value_changed.connect(func(_value: float) -> void:
+        _oled.show_parameter(oled_title, knob.value_text(), knob.value, graphic))
+    return knob
+
+
+func _pad_name(pad_id: String) -> String:
+    for instrument in INSTRUMENTS:
+        if instrument["id"] == pad_id:
+            return instrument["name"]
+    return "Accent"
+
+
+## The pad's effect slot: a type menu, then that type's two knobs.
+func _build_fx_controls(settings: Dictionary) -> void:
+    var divider := VSeparator.new()
+    divider.custom_minimum_size = Vector2(16, 0)
+    _knob_row.add_child(divider)
+
+    var fx_box := VBoxContainer.new()
+    fx_box.alignment = BoxContainer.ALIGNMENT_CENTER
+    var fx_label := Label.new()
+    fx_label.text = "FX"
+    fx_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    fx_label.add_theme_color_override("font_color", Color("b3a99b"))
+    fx_box.add_child(fx_label)
+    var fx_menu := OptionButton.new()
+    fx_menu.focus_mode = Control.FOCUS_NONE
+    fx_menu.custom_minimum_size = Vector2(110, 34)
+    for fx_name: String in DrumSynth.FX_NAMES:
+        fx_menu.add_item(fx_name)
+    var fx_type := int(settings["fx"])
+    fx_menu.select(fx_type)
+    fx_menu.item_selected.connect(_on_fx_selected.bind(_selected_instrument))
+    fx_box.add_child(fx_menu)
+    _knob_row.add_child(fx_box)
+
+    for parameter: Dictionary in DrumSynth.FX_PARAMETERS.get(fx_type, []):
+        _knob_row.add_child(_make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
+            _on_knob_changed.bind(_selected_instrument, parameter["id"]),
+            "%s · %s" % [_pad_name(_selected_instrument), parameter["name"]]))
+
+
+## The effects row: this pad's two sends, then the shared reverb and delay.
+func _build_effects_row() -> void:
+    var sends := _add_effect_group("SENDS")
+    _send_title = sends.get_parent().get_child(0)
+    _send_knobs["reverb"] = _make_knob("Reverb", 0.0, 0.0, _on_send_changed.bind("reverb"), "Reverb send")
+    _send_knobs["delay"] = _make_knob("Delay", 0.0, 0.0, _on_send_changed.bind("delay"), "Delay send")
+    for knob: Knob in _send_knobs.values():
+        sends.add_child(knob)
+
+    var reverb := _add_effect_group("REVERB")
+    _effect_knobs["reverb_decay"] = _make_knob("Decay", 0.5, 0.5, _on_reverb_decay_changed,
+        "Reverb · Decay", {}, "decay")
+    _effect_knobs["reverb_color"] = _make_knob("Color", 0.5, 0.5, _on_reverb_color_changed,
+        "Reverb · Color", {"unit_min": -100, "unit_max": 100, "unit_suffix": "", "show_plus_sign": true}, "decay")
+    reverb.add_child(_effect_knobs["reverb_decay"])
+    reverb.add_child(_effect_knobs["reverb_color"])
+
+    var delay := _add_effect_group("DELAY")
+    var division_names := PackedStringArray()
+    for division: Dictionary in TapeDelay.DIVISIONS:
+        division_names.append(division["name"])
+    var default_time := float(TapeDelay.DEFAULT_DIVISION) / (division_names.size() - 1)
+    _effect_knobs["delay_division"] = _make_knob("Time", default_time, default_time, _on_delay_time_changed,
+        "Delay · Time", {"labels": division_names, "dial_size": 96.0}, "delay")
+    var default_feedback := 0.4 / TapeDelay.MAX_FEEDBACK
+    _effect_knobs["delay_feedback"] = _make_knob("Feedback", default_feedback, default_feedback,
+        _on_delay_feedback_changed, "Delay · Feedback", {"unit_max": 110}, "delay")
+    delay.add_child(_effect_knobs["delay_division"])
+    delay.add_child(_effect_knobs["delay_feedback"])
+
+
+## Adds a titled group to the effects row and returns the row its knobs go in.
+func _add_effect_group(title: String) -> HBoxContainer:
+    if _effects_row.get_child_count() > 0:
+        var divider := VSeparator.new()
+        divider.custom_minimum_size = Vector2(24, 0)
+        _effects_row.add_child(divider)
+    var group := VBoxContainer.new()
+    var label := Label.new()
+    label.text = title
+    label.add_theme_color_override("font_color", LABEL_COLOR)
+    group.add_child(label)
+    var knobs := HBoxContainer.new()
+    knobs.add_theme_constant_override("separation", 12)
+    knobs.alignment = BoxContainer.ALIGNMENT_END
+    group.add_child(knobs)
+    _effects_row.add_child(group)
+    return knobs
+
+
+## Shows the selected pad's sends (the accent row has none).
+func _refresh_send_knobs() -> void:
+    var is_drum := _selected_instrument != ACCENT_ID
+    _send_title.text = "SENDS · %s" % _pad_name(_selected_instrument).to_upper() if is_drum else "SENDS  (pick a drum)"
+    for send_id: String in _send_knobs:
+        var knob: Knob = _send_knobs[send_id]
+        knob.visible = is_drum
+        if is_drum:
+            knob.set_value_no_signal(_sends[_selected_instrument][send_id])
+
+
+func _on_send_changed(value: float, send_id: String) -> void:
+    if _selected_instrument != ACCENT_ID:
+        _sends[_selected_instrument][send_id] = value
+
+
+func _on_reverb_decay_changed(value: float) -> void:
+    _engine.reverb_decay = value
+    _oled.reverb_decay = value
+
+
+func _on_reverb_color_changed(value: float) -> void:
+    _engine.reverb_color = value * 2.0 - 1.0
+    _oled.reverb_color = value * 2.0 - 1.0
+
+
+func _on_delay_time_changed(value: float) -> void:
+    _engine.delay.division = roundi(value * (TapeDelay.DIVISIONS.size() - 1))
+    _oled.delay_time = value
+
+
+func _on_delay_feedback_changed(value: float) -> void:
+    _engine.delay.feedback = value * TapeDelay.MAX_FEEDBACK
+    _oled.delay_feedback = value * TapeDelay.MAX_FEEDBACK
+
+
+## Sets the shared reverb and delay (from defaults or a loaded pattern) without
+## popping up the OLED.
+func _apply_effects(effects: Dictionary) -> void:
+    var knob_values := {
+        "reverb_decay": effects["reverb_decay"],
+        "reverb_color": (effects["reverb_color"] + 1.0) * 0.5,
+        "delay_division": float(effects["delay_division"]) / (TapeDelay.DIVISIONS.size() - 1),
+        "delay_feedback": effects["delay_feedback"] / TapeDelay.MAX_FEEDBACK,
+    }
+    _on_reverb_decay_changed(knob_values["reverb_decay"])
+    _on_reverb_color_changed(knob_values["reverb_color"])
+    _on_delay_time_changed(knob_values["delay_division"])
+    _on_delay_feedback_changed(knob_values["delay_feedback"])
+    for effect_id: String in knob_values:
+        _effect_knobs[effect_id].set_value_no_signal(knob_values[effect_id])
+
+
+func _effects_for_saving() -> Dictionary:
+    return {
+        "reverb_decay": _engine.reverb_decay,
+        "reverb_color": _engine.reverb_color,
+        "delay_division": _engine.delay.division,
+        "delay_feedback": _engine.delay.feedback,
+    }
+
+
+## The ? panel: a dimmed cover with the shortcut list in the middle. Clicking
+## the dimmed part closes it.
+func _build_shortcuts_panel() -> void:
+    _shortcuts_overlay = ColorRect.new()
+    _shortcuts_overlay.color = Color(0, 0, 0, 0.6)
+    _shortcuts_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+    _shortcuts_overlay.visible = false
+    _shortcuts_overlay.gui_input.connect(func(event: InputEvent) -> void:
+        var click := event as InputEventMouseButton
+        if click and click.pressed:
+            _shortcuts_overlay.visible = false)
+    add_child(_shortcuts_overlay)
+
+    var center := CenterContainer.new()
+    center.set_anchors_preset(Control.PRESET_FULL_RECT)
+    center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _shortcuts_overlay.add_child(center)
+    var panel := PanelContainer.new()
+    var panel_style := StyleBoxFlat.new()
+    panel_style.bg_color = Color("26221f")
+    panel_style.set_corner_radius_all(10)
+    panel_style.set_content_margin_all(24)
+    panel.add_theme_stylebox_override("panel", panel_style)
+    center.add_child(panel)
+
+    var columns := VBoxContainer.new()
+    columns.add_theme_constant_override("separation", 12)
+    panel.add_child(columns)
+    var title := Label.new()
+    title.text = "KEYBOARD SHORTCUTS"
+    title.add_theme_font_size_override("font_size", 20)
+    columns.add_child(title)
+    columns.add_child(_shortcut_grid(SHORTCUTS))
+    var knob_title := Label.new()
+    knob_title.text = "KNOBS"
+    knob_title.add_theme_color_override("font_color", LABEL_COLOR)
+    columns.add_child(knob_title)
+    columns.add_child(_shortcut_grid(KNOB_TIPS))
+
+
+func _shortcut_grid(rows: Array) -> GridContainer:
+    var grid := GridContainer.new()
+    grid.columns = 4
+    grid.add_theme_constant_override("h_separation", 18)
+    grid.add_theme_constant_override("v_separation", 6)
+    for row: Array in rows:
+        var keys := Label.new()
+        keys.text = row[0]
+        keys.add_theme_color_override("font_color", Color("e9c84a"))
+        grid.add_child(keys)
+        var action := Label.new()
+        action.text = row[1]
+        grid.add_child(action)
+    return grid
+
+
+func _toggle_shortcuts() -> void:
+    _shortcuts_overlay.visible = not _shortcuts_overlay.visible
+
+
+func _on_fx_selected(fx_type: int, instrument_id: String) -> void:
+    _sound_settings[instrument_id]["fx"] = fx_type
+    _rebuild_sound_in_background(instrument_id)
+    _build_knobs.call_deferred()  # Not right away: the menu is still handling its click.
+
+
+## Gives a button flat colors: `off_color` normally, `on_color` when toggled on.
+func _style_button(button: Button, off_color: Color, on_color: Color, on_text: Color) -> void:
+    var styles := {
+        "normal": off_color,
+        "hover": off_color.lightened(0.12),
+        "pressed": on_color,
+        "hover_pressed": on_color.lightened(0.08),
+    }
+    for style_name: String in styles:
+        var box := StyleBoxFlat.new()
+        box.bg_color = styles[style_name]
+        box.set_corner_radius_all(6)
+        button.add_theme_stylebox_override(style_name, box)
+    button.add_theme_color_override("font_pressed_color", on_text)
+    button.add_theme_color_override("font_hover_pressed_color", on_text)
+    button.add_theme_color_override("font_color", Color("e8e2d8"))
+    button.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+# --- Selecting and shaping sounds -------------------------------------------
+
+
+func _on_instrument_clicked(instrument_id: String) -> void:
+    _engine.play_now(instrument_id)
+    _pop(_instrument_buttons[instrument_id], 1.4)
+    _select_instrument(instrument_id)
+
+
+func _select_instrument(instrument_id: String) -> void:
+    var changed := instrument_id != _selected_instrument
+    _selected_instrument = instrument_id
+    _instrument_buttons[instrument_id].button_pressed = true
+    _oled.home["pad"] = _pad_name(instrument_id)
+    if changed or _knob_row.get_child_count() == 0:
+        _build_knobs()
+    _refresh_steps()
+
+
+func _on_knob_changed(value: float, instrument_id: String, knob_id: String) -> void:
+    _sound_settings[instrument_id][knob_id] = value
+    _rebuild_sound_in_background(instrument_id)
+
+
+func _reset_selected_sound() -> void:
+    _sound_settings[_selected_instrument] = DrumSynth.default_parameters(_selected_instrument)
+    _rebuild_sound(_selected_instrument)
+    _build_knobs()
+    _engine.play_now(_selected_instrument)
+
+
+## Long sounds can take tens of milliseconds to render, which would make the
+## audio stutter while a knob is dragged. So knob changes render on a worker
+## thread, one build per instrument at a time, and swap in when ready.
+func _rebuild_sound_in_background(instrument_id: String) -> void:
+    if _builds_running.has(instrument_id):
+        _builds_pending[instrument_id] = true
+        return
+    var settings: Dictionary = _sound_settings[instrument_id].duplicate()
+    var rate := _engine.mix_rate
+    var owner_ref: WeakRef = weakref(self)
+    var build := func() -> void:
+        var samples := DrumSynth.build_sound(instrument_id, settings, rate)
+        _deliver_background_build.call_deferred(owner_ref, instrument_id, samples)
+    _builds_running[instrument_id] = WorkerThreadPool.add_task(build)
+
+
+## Hands a finished sound back on the main thread, unless the sequencer was
+## closed in the meantime (that's why it holds only a weak reference).
+static func _deliver_background_build(owner_ref: WeakRef, instrument_id: String, samples: PackedFloat32Array) -> void:
+    var sequencer: Variant = owner_ref.get_ref()
+    if sequencer != null:
+        sequencer._finish_background_build(instrument_id, samples)
+
+
+## Lets any sound still rendering finish before the sequencer goes away.
+func _exit_tree() -> void:
+    for task_id: int in _builds_running.values():
+        WorkerThreadPool.wait_for_task_completion(task_id)
+
+
+func _finish_background_build(instrument_id: String, samples: PackedFloat32Array) -> void:
+    WorkerThreadPool.wait_for_task_completion(_builds_running[instrument_id])
+    _builds_running.erase(instrument_id)
+    _engine.set_sound(instrument_id, samples)
+    if _builds_pending.has(instrument_id):
+        _builds_pending.erase(instrument_id)
+        _rebuild_sound_in_background(instrument_id)
+
+
+func _rebuild_sound(instrument_id: String) -> void:
+    var samples := DrumSynth.build_sound(instrument_id, _sound_settings[instrument_id], _engine.mix_rate)
+    _engine.set_sound(instrument_id, samples)
+
+
+# --- Entering notes -----------------------------------------------------------
+
+
+## The row of steps the grid is showing: a drum's, or the accent row.
+func _selected_row() -> Array:
+    return _accents if _selected_instrument == ACCENT_ID else _pattern[_selected_instrument]
+
+
+func _on_step_clicked(step: int) -> void:
+    var row := _selected_row()
+    row[step] = Step.HIT if row[step] == Step.OFF else Step.OFF
+    _pop(_step_buttons[step], 1.8)
+    if _step_input_enabled:
+        _cursor_step = step
+    _refresh_steps()
+    _refresh_instrument_labels()
+
+
+## Handles A..K. Returns false if the key isn't a drum key.
+## Handles the pad keys: A..K for drums and L for the accent row.
+## Shift only selects the pad. Otherwise the drum plays and, in step input or
+## while recording, a hit is written (Option in step input stays on the step).
+## Returns false if the key isn't a pad key.
+func _play_pad_key(physical_key: Key, shift_held: bool, option_held: bool) -> bool:
+    var pad_id := ACCENT_ID if physical_key == ACCENT_KEY else ""
+    for instrument in INSTRUMENTS:
+        if instrument["key"] == physical_key:
+            pad_id = instrument["id"]
+    if pad_id.is_empty():
+        return false
+
+    _select_instrument(pad_id)
+    if shift_held:
+        return true
+    if pad_id != ACCENT_ID:
+        _engine.play_now(pad_id)
+        _pop(_instrument_buttons[pad_id], 1.4)
+    if _step_input_enabled:
+        _write_step_input(Step.HIT, not option_held)
+    elif _is_recording and _engine.is_playing:
+        var step := _engine.nearest_step(pad_id)
+        if step >= 0:
+            _selected_row()[step] = Step.HIT
+            _refresh_steps()
+            _refresh_instrument_labels()
+    return true
+
+
+## Writes `value` for the selected instrument at the cursor, then moves on.
+func _write_step_input(value: int, advance: bool) -> void:
+    if not _step_input_enabled:
+        return
+    if _selected_instrument == ACCENT_ID and value != Step.HIT:
+        value = Step.OFF  # Accent steps are only on or off.
+    _selected_row()[_cursor_step] = value
+    _pop(_step_buttons[_cursor_step], 1.8)
+    if advance:
+        _move_cursor(1)
+    _refresh_steps()
+    _refresh_instrument_labels()
+
+
+func _move_cursor(offset: int) -> void:
+    _cursor_step = posmod(_cursor_step + offset, STEP_COUNT)
+    _refresh_steps()
+
+
+func _set_step_input(is_on: bool) -> void:
+    _step_input_enabled = is_on
+    _step_input_button.set_pressed_no_signal(is_on)
+    _rest_button.visible = is_on
+    _tie_button.visible = is_on
+    if is_on:
+        _cursor_step = 0
+        _set_status("Step input: pad keys write and move on. ' = rest, ; = tie, arrows move, Option stacks.")
+    _refresh_steps()
+
+
+func _on_record_toggled(is_on: bool) -> void:
+    _is_recording = is_on
+    if is_on:
+        _set_step_input(false)
+        _set_status("Recording: play A to K along with the beat. Turn on Metronome for a click.")
+        if not _engine.is_playing:
+            _toggle_playback()
+
+
+func _clear_selected_instrument() -> void:
+    _selected_row().fill(Step.OFF)
+    _refresh_steps()
+    _refresh_instrument_labels()
+
+
+func _clear_all() -> void:
+    for instrument_id: String in _pattern:
+        _pattern[instrument_id].fill(Step.OFF)
+    _accents.fill(Step.OFF)
+    _refresh_steps()
+    _refresh_instrument_labels()
+    _set_status("Cleared the whole pattern.")
+
+
+# --- Playback ----------------------------------------------------------------
+
+
+func _toggle_playback() -> void:
+    if _engine.is_playing:
+        _engine.stop()
+        _record_button.button_pressed = false
+    else:
+        _engine.start()
+    _play_button.text = "Stop  Space" if _engine.is_playing else "Start  Space"
+    _pop(_play_button, 1.2)
+
+
+func _on_tempo_changed(value: float) -> void:
+    _engine.tempo = value
+    _tempo_value.text = "%d BPM" % int(value)
+
+
+## Sliders already react to mouse wheels; this adds two-finger trackpad
+## scrolling (a pan gesture on macOS), one slider step per notch.
+func _on_slider_pan(event: InputEvent, slider: HSlider) -> void:
+    var pan := event as InputEventPanGesture
+    if pan == null:
+        return
+    var remainder: float = slider.get_meta("scroll_remainder", 0.0) - pan.delta.y
+    var notches := int(remainder)
+    slider.set_meta("scroll_remainder", remainder - notches)
+    slider.value += notches * slider.step
+    slider.accept_event()
+
+
+## 50% is straight time; higher shuffles the off-beats late, lower pushes
+## them early. The slider allows 20% to 80%.
+func _on_swing_changed(value: float) -> void:
+    _engine.swing = value
+    _swing_value.text = "%d%%" % roundi(value * 100.0)
+
+
+# --- Showing the pattern -----------------------------------------------------
+
+
+func _refresh_steps() -> void:
+    var row := _selected_row()
+    for step in STEP_COUNT:
+        var state: int = row[step]
+        var button := _step_buttons[step]
+        button.set_pressed_no_signal(state == Step.HIT or state == Step.TIE)
+        button.modulate = Color(1, 1, 1, 0.55) if state == Step.TIE else Color.WHITE
+        if state == Step.TIE:
+            button.text = "—"
+        elif state == Step.REST:
+            button.text = "×"
+        else:
+            button.text = str(step + 1)
+
+        if step == _playhead_step:
+            _step_leds[step].color = LED_PLAYHEAD
+        elif state == Step.HIT:
+            _step_leds[step].color = LED_ON
+        else:
+            _step_leds[step].color = LED_OFF
+        _step_cursors[step].self_modulate.a = 1.0 if _step_input_enabled and step == _cursor_step else 0.0
+
+
+## Shows each drum's key, plus a dot when it has at least one hit.
+func _refresh_instrument_labels() -> void:
+    for instrument in INSTRUMENTS:
+        var has_hits: bool = _pattern[instrument["id"]].has(Step.HIT)
+        var key_name := OS.get_keycode_string(instrument["key"])
+        _instrument_buttons[instrument["id"]].text = "%s  %s%s" % [instrument["name"], key_name, "  ●" if has_hits else ""]
+    _instrument_buttons[ACCENT_ID].text = "Accent  %s%s" % [OS.get_keycode_string(ACCENT_KEY), "  ●" if _accents.has(Step.HIT) else ""]
+
+
+func _set_status(message: String) -> void:
+    _oled.show_message(message)
+
+
+# --- Animation ---------------------------------------------------------------
+
+
+## A step just reached the speakers: squash its LED if the row on screen has a
+## hit there, light it up, and pop the pad of every drum that plays.
+func _on_step_heard(step: int) -> void:
+    _step_glow[step] = 1.0
+    if _selected_row()[step] == Step.HIT:
+        _pop(_step_leds[step], 13.0, "squash")
+    for instrument in INSTRUMENTS:
+        if _pattern[instrument["id"]][step] == Step.HIT:
+            _pop(_instrument_buttons[instrument["id"]], 1.1)
+    if _accents[step] == Step.HIT:
+        _pop(_instrument_buttons[ACCENT_ID], 1.1)
+
+
+## Kicks a control's spring. "pop" grows it evenly; "squash" stretches it
+## tall and thin, then wobbles back through short and wide.
+func _pop(control: Control, strength: float, kind: String = "pop") -> void:
+    var state: Array = _springs.get(control, [0.0, 0.0, kind])
+    state[1] += strength
+    _springs[control] = state
+
+
+func _animate(delta: float) -> void:
+    var settled: Array[Control] = []
+    for control: Control in _springs:
+        var state: Array = _springs[control]
+        var remaining := delta
+        while remaining > 0.0:
+            var slice := minf(remaining, SPRING_SLICE)
+            state[1] += (-SPRING_STIFFNESS * state[0] - SPRING_DAMPING * state[1]) * slice
+            state[0] += state[1] * slice
+            remaining -= slice
+        var offset: float = state[0]
+        control.pivot_offset = control.size * 0.5
+        if state[2] == "squash":
+            control.scale = Vector2(1.0 - offset * 0.5, 1.0 + offset)
+        else:
+            control.scale = Vector2.ONE * (1.0 + offset * 0.6)
+        if absf(offset) < 0.0005 and absf(state[1]) < 0.01:
+            control.scale = Vector2.ONE
+            settled.append(control)
+    for control in settled:
+        _springs.erase(control)
+
+    # The playhead leaves a short glow behind on each step.
+    for step in STEP_COUNT:
+        _step_glow[step] = maxf(0.0, _step_glow[step] - delta * GLOW_FADE * _step_glow[step] - delta * 0.2)
+        var glow := _step_glow[step]
+        _step_buttons[step].self_modulate = Color(1.0 + glow * 0.45, 1.0 + glow * 0.4, 1.0 + glow * 0.3)
+
+    # Record blinks while it's on.
+    var blink := 0.55 + 0.45 * cos(_time * TAU * 1.5) if _is_recording else 1.0
+    _record_button.self_modulate.a = blink
+
+
+## Shows an OK/Cancel box; `action` runs only if the player clicks OK.
+func _ask_confirmation(question: String, action: Callable) -> void:
+    _on_confirmed = action
+    _confirm_dialog.dialog_text = question
+    _confirm_dialog.popup_centered()
+
+
+# --- Window zoom -------------------------------------------------------------
+
+
+func _build_zoom_options() -> void:
+    for zoom: float in ZOOM_LEVELS:
+        _zoom_option.add_item("%d%%" % int(zoom * 100))
+    var config := ConfigFile.new()
+    config.load(SETTINGS_PATH)  # Missing file is fine: defaults are used.
+    var zoom_index: int = clampi(config.get_value("view", "zoom_index", 1), 0, ZOOM_LEVELS.size() - 1)
+    _zoom_option.select(zoom_index)
+    if Engine.is_embedded_in_editor():
+        # The editor's Game tab controls the size while embedded.
+        _zoom_option.disabled = true
+        _zoom_option.tooltip_text = "Zoom works when the game runs in its own window."
+    else:
+        _apply_zoom(ZOOM_LEVELS[zoom_index])
+
+
+func _on_zoom_selected(index: int) -> void:
+    _apply_zoom(ZOOM_LEVELS[index])
+    var config := ConfigFile.new()
+    config.load(SETTINGS_PATH)
+    config.set_value("view", "zoom_index", index)
+    config.save(SETTINGS_PATH)
+
+
+## Sizes the window to `zoom` times its normal size. Godot measures windows in
+## pixels, so the screen's scale (2 on Retina screens) is included. The
+## "canvas_items" stretch mode then scales everything inside to fit, which is
+## also what happens when you drag the window's edges.
+func _apply_zoom(zoom: float) -> void:
+    var window := get_window()
+    if window.mode != Window.MODE_WINDOWED:
+        return
+    var screen := window.current_screen
+    var screen_scale := DisplayServer.screen_get_scale(screen)
+    var wanted := BASE_WINDOW_SIZE * zoom * screen_scale
+    var room := Vector2(DisplayServer.screen_get_usable_rect(screen).size) * 0.95
+    var fit := minf(1.0, minf(room.x / wanted.x, room.y / wanted.y))
+    window.min_size = Vector2i(BASE_WINDOW_SIZE * 0.5 * screen_scale)
+    window.size = Vector2i(wanted * fit)
+    window.move_to_center()
+
+
+# --- Saving and loading ------------------------------------------------------
+
+
+func _save_pattern() -> void:
+    var pattern_name := PatternStore.sanitize_name(_pattern_name_edit.text)
+    if pattern_name.is_empty():
+        _set_status("Type a pattern name first (letters, numbers, spaces, - or _).")
+        return
+    var replaced := PatternStore.exists(pattern_name)
+    var data := {
+        "tempo": _tempo_slider.value,
+        "master": _master_knob.value,
+        "swing": _swing_slider.value,
+        "accent_amount": _engine.accent_amount,
+        "accents": _accents,
+        "steps": _pattern,
+        "sounds": _sound_settings,
+        "sends": _sends,
+        "effects": _effects_for_saving(),
+    }
+    var error := PatternStore.save_pattern(pattern_name, data)
+    if error != OK:
+        _set_status("Could not save \"%s\": %s" % [pattern_name, error_string(error)])
+        return
+    _pattern_name_edit.text = pattern_name
+    _oled.home["pattern"] = pattern_name
+    _refresh_pattern_list(pattern_name)
+    _set_status(("Updated \"%s\"." if replaced else "Saved \"%s\".") % pattern_name)
+
+
+func _load_selected_pattern() -> void:
+    var pattern_name := _pattern_list.get_item_text(_pattern_list.selected)
+    var knob_ids := {}
+    for instrument in INSTRUMENTS:
+        knob_ids[instrument["id"]] = DrumSynth.knob_ids(instrument["id"])
+    var data := PatternStore.load_pattern(pattern_name, knob_ids, STEP_COUNT)
+    if data.is_empty():
+        _set_status("Could not read \"%s\"." % pattern_name)
+        return
+
+    for instrument in INSTRUMENTS:
+        var instrument_id: String = instrument["id"]
+        var row: Array = _pattern[instrument_id]
+        row.fill(Step.OFF)
+        if data["steps"].has(instrument_id):
+            for step in STEP_COUNT:
+                row[step] = data["steps"][instrument_id][step]
+        var settings := DrumSynth.default_parameters(instrument_id)
+        settings.merge(data["sounds"][instrument_id], true)
+        _sound_settings[instrument_id] = settings
+        _sends[instrument_id].merge(data["sends"][instrument_id], true)
+        _rebuild_sound(instrument_id)
+
+    for step in STEP_COUNT:
+        _accents[step] = data["accents"][step]
+    _engine.accent_amount = data["accent_amount"]
+    _swing_slider.value = data["swing"]
+    _tempo_slider.value = data["tempo"]
+    _master_knob.set_value_no_signal(data["master"])
+    _engine.master_gain = data["master"]
+    _apply_effects(data["effects"])
+    _pattern_name_edit.text = pattern_name
+    _oled.home["pattern"] = pattern_name
+    _build_knobs()
+    _refresh_steps()
+    _refresh_instrument_labels()
+    _set_status("Loaded \"%s\"." % pattern_name)
+
+
+func _ask_delete_pattern() -> void:
+    var pattern_name := _pattern_list.get_item_text(_pattern_list.selected)
+    _ask_confirmation("Delete the saved pattern \"%s\"? This can't be undone." % pattern_name,
+        _delete_pattern.bind(pattern_name))
+
+
+func _delete_pattern(pattern_name: String) -> void:
+    var error := PatternStore.delete_pattern(pattern_name)
+    if error != OK:
+        _set_status("Could not delete \"%s\": %s" % [pattern_name, error_string(error)])
+        return
+    _refresh_pattern_list()
+    _set_status("Deleted \"%s\". The pattern on screen is unchanged." % pattern_name)
+
+
+func _refresh_pattern_list(select_name: String = "") -> void:
+    _pattern_list.clear()
+    var names := PatternStore.list_names()
+    for pattern_name in names:
+        _pattern_list.add_item(pattern_name)
+    if names.is_empty():
+        _pattern_list.add_item("(no saved patterns)")
+        _pattern_list.set_item_disabled(0, true)
+        _pattern_list.select(0)
+    elif select_name != "":
+        _pattern_list.select(names.find(select_name))
+    _load_button.disabled = names.is_empty()
+    _delete_button.disabled = names.is_empty()

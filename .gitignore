@@ -1,0 +1,9 @@
+# Godot 4 cache and editor data (rebuilt automatically)
+.godot/
+
+# Exported apps
+builds/*
+!builds/.gdignore
+
+# macOS
+.DS_Store

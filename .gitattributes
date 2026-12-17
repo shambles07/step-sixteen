@@ -1,0 +1,3 @@
+# Normalize line endings so diffs stay clean on every OS.
+* text=auto eol=lf
+*.png binary
