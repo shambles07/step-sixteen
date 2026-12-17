@@ -8,8 +8,9 @@ Step Sixteen is an original design inspired by classic step-sequencer drum machi
 
 ## Features
 
-- **Eight synthesized drums:** kick, snare, low tom, high tom, rimshot, clap, closed hat and open hat. Each one has its own knobs, such as Tune, Decay and Snappy, plus the kick's pitch Sweep.
-- **Per-pad FX slot:** each drum can use Ring Mod or FM, with two knobs.
+- **Eight synthesized drums:** kick, snare, low tom, high tom, rimshot, clap, closed hat and open hat. Each one has its own knobs, such as Tune, Decay and Snappy, the kick's Drive and pitch Sweep, and the toms' Bend and stick Attack. Turning Tune shows the pitch in Hz and the nearest note.
+- **Eight fixed knob slots on three pages (Sound, FX, Sends):** every slot keeps its place and meaning for every drum. A slot a drum doesn't use shows a dimmed "dead" knob.
+- **Per-pad FX:** each drum can use Ring Mod or FM, with two knobs.
 - **Effects:**
   - Each drum has its own Reverb and Delay send.
   - The reverb has Decay and a bipolar Color control: below zero it gets darker, above zero brighter.
@@ -43,6 +44,7 @@ Press **?** (Shift + /) in the app to see this list.
 | ; | Tie (step input) |
 | Left / Right | Move the cursor (step input) |
 | Option + pad key | Add a hit without moving the cursor (step input) |
+| [ and ] | Previous / next knob page |
 | ? / Esc | Show / close the shortcut list |
 
 Knobs:

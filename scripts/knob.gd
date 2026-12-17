@@ -39,6 +39,16 @@ const DETENT_COLOR := Color("6b625a")
 @export var show_plus_sign := false
 ## Named detents. When set, the knob snaps to them and shows their names.
 @export var labels: PackedStringArray = []
+## A "dead" knob fills an empty slot: drawn dim, can't be turned or typed in.
+@export var dead := false:
+    set(is_dead):
+        dead = is_dead
+        _dial.mouse_default_cursor_shape = Control.CURSOR_ARROW if dead else Control.CURSOR_VSIZE
+        _value_box.editable = not dead
+        _value_box.focus_mode = Control.FOCUS_NONE if dead else Control.FOCUS_ALL
+        modulate.a = 0.3 if dead else 1.0
+        _show_value()
+        _dial.queue_redraw()
 ## Diameter of the dial in pixels.
 @export var dial_size := 68.0:
     set(new_size):
@@ -119,6 +129,8 @@ func set_value_no_signal(new_value: float) -> void:
 
 ## The value as the player sees it, such as "64%", "+20" or "1/8 D".
 func value_text() -> String:
+    if dead:
+        return "—"
     var units := _units()
     if not labels.is_empty():
         return labels[units]
@@ -154,6 +166,8 @@ func _show_value() -> void:
 
 
 func _on_dial_input(event: InputEvent) -> void:
+    if dead:
+        return
     var button := event as InputEventMouseButton
     if button and button.pressed:
         if button.double_click and button.button_index == MOUSE_BUTTON_LEFT:
@@ -231,7 +245,10 @@ func _draw_dial() -> void:
             var angle := START_ANGLE + SWEEP * index / (labels.size() - 1)
             var direction := Vector2.from_angle(angle)
             _dial.draw_line(center + direction * (radius + 2.0), center + direction * (radius + 6.0), DETENT_COLOR, 2.0, true)
-    _dial.draw_arc(center, radius, minf(arc_from, value_angle), maxf(arc_from, value_angle), 64, ARC_COLOR, line_width, true)
+    if not dead:
+        _dial.draw_arc(center, radius, minf(arc_from, value_angle), maxf(arc_from, value_angle), 64, ARC_COLOR, line_width, true)
     _dial.draw_circle(center, radius - line_width - 3.0, KNOB_COLOR)
+    if dead:
+        return
     var pointer_end := center + Vector2.from_angle(value_angle) * (radius - line_width - 6.0)
     _dial.draw_line(center, pointer_end, POINTER_COLOR, maxf(3.0, line_width * 0.7), true)

@@ -35,6 +35,7 @@ var _title := ""
 var _value_text := ""
 var _amount := 0.0
 var _graphic := ""
+var _detail := ""
 var _message := ""
 var _seconds_left := 0.0
 ## 0 = Home fully shown, 1 = the other page fully shown.
@@ -48,7 +49,10 @@ func _init() -> void:
 
 
 ## Shows a knob's page. `graphic` is "decay", "delay" or "" (a level bar).
-func show_parameter(title: String, value_text: String, amount: float, graphic: String = "") -> void:
+## `detail` replaces the picture with a second line of big text (Tune uses it
+## for the pitch).
+func show_parameter(title: String, value_text: String, amount: float, graphic: String = "", detail: String = "") -> void:
+    _detail = detail
     _page = Page.PARAMETER
     _title = title
     _value_text = value_text
@@ -123,7 +127,9 @@ func _draw_parameter(screen: Rect2, alpha: float) -> void:
     draw_string(font, top + Vector2(0, 16), _title.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, text_width, 13, _ink(DIM_INK, alpha))
     draw_string(font, top + Vector2(0, 50), _value_text, HORIZONTAL_ALIGNMENT_LEFT, text_width, 28, _ink(INK, alpha))
     var picture := Rect2(top + Vector2(text_width + 10, 0), Vector2(screen.size.x - text_width - 10, screen.size.y))
-    if _graphic == "decay":
+    if _detail != "":
+        draw_string(font, picture.position + Vector2(0, 50), _detail, HORIZONTAL_ALIGNMENT_LEFT, picture.size.x, 24, _ink(INK, alpha))
+    elif _graphic == "decay":
         _draw_tunnel(picture, alpha)
     elif _graphic == "delay":
         _draw_echo_trail(picture, alpha)
@@ -154,12 +160,12 @@ func _draw_tunnel(area: Rect2, alpha: float) -> void:
             draw_circle(point, maxf(0.8, 1.8 * (1.0 - depth)), _ink(INK, alpha * brightness))
 
 
-## Echoes as dots along a diagonal: the gap between dots follows the delay
-## time, and feedback decides how many there are and how slowly they shrink.
-## Above 100% they stop shrinking and start to glow.
+## Echoes as a row of dots, left to right: the gap between dots follows the
+## delay time, and feedback decides how many there are and how slowly they
+## shrink. Above 100% they stop shrinking and start to glow.
 func _draw_echo_trail(area: Rect2, alpha: float) -> void:
-    var start := area.position + Vector2(6, 8)
-    var direction := Vector2(1.0, 0.42).normalized()
+    var start := area.position + Vector2(8, area.size.y * 0.5)
+    var direction := Vector2.RIGHT
     var gap := lerpf(7.0, 38.0, delay_time)
     var shrink := minf(delay_feedback, 1.0) * 0.85 + 0.1
     var count := 2 + roundi(minf(delay_feedback, 1.1) * 14.0)

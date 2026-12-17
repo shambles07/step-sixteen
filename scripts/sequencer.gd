@@ -33,6 +33,11 @@ const STEPS_PER_BEAT := 4
 const DEFAULT_TEMPO := 120.0
 const DEFAULT_MASTER := 0.6
 const DEFAULT_ACCENT_AMOUNT := 0.5
+## Knob pages, flipped with the tabs or the [ and ] keys.
+enum Page { SOUND, FX, SENDS }
+const PAGE_NAMES := ["Sound", "FX", "Sends"]
+## Every knob slot is this wide, so slots line up on every pad and page.
+const SLOT_WIDTH := 104.0
 const DEFAULT_EFFECTS := {
     "reverb_decay": 0.5,
     "reverb_color": 0.0,
@@ -40,7 +45,7 @@ const DEFAULT_EFFECTS := {
     "delay_feedback": 0.4,
 }
 const ACCENT_ID := "accent"
-const BASE_WINDOW_SIZE := Vector2(1240, 920)
+const BASE_WINDOW_SIZE := Vector2(1240, 780)
 const ZOOM_LEVELS := [0.75, 1.0, 1.25, 1.5, 2.0]
 const SETTINGS_PATH := "user://settings.cfg"
 const ACCENT_KEY := KEY_L
@@ -102,6 +107,7 @@ const SHORTCUTS := [
     [";", "Tie (step input)"],
     ["Left / Right", "Move the cursor (step input)"],
     ["Option + pad key", "Add a hit without moving (step input)"],
+    ["[ and ]", "Previous / next knob page"],
     ["?", "Show or hide this list"],
     ["Esc", "Close this list"],
 ]
@@ -116,7 +122,7 @@ const KNOB_TIPS := [
 @onready var _reverb_player: AudioStreamPlayer = %ReverbPlayer
 @onready var _oled: Oled = %Oled
 @onready var _shortcuts_button: Button = %ShortcutsButton
-@onready var _effects_row: HBoxContainer = %EffectsRow
+@onready var _page_tabs: HBoxContainer = %PageTabs
 @onready var _play_button: Button = %PlayButton
 @onready var _record_button: Button = %RecordButton
 @onready var _metronome_button: Button = %MetronomeButton
@@ -150,10 +156,8 @@ var _accents: Array[int] = []
 var _sound_settings := {}
 ## instrument id -> {"reverb": 0..1, "delay": 0..1}. The engine reads this too.
 var _sends := {}
-var _send_title: Label
-var _send_knobs := {}
-## "reverb_decay", "reverb_color", "delay_division", "delay_feedback" -> Knob.
-var _effect_knobs := {}
+## Which page of knobs is showing (Sound, FX or Sends).
+var _page := Page.SOUND
 var _shortcuts_overlay: ColorRect
 ## Control -> [offset, speed, kind] for the springy animations.
 var _springs := {}
@@ -200,7 +204,7 @@ func _ready() -> void:
     _build_instrument_buttons()
     _build_step_buttons()
     _build_zoom_options()
-    _build_effects_row()
+    _build_page_tabs()
     _build_shortcuts_panel()
     _connect_controls()
     _apply_effects(DEFAULT_EFFECTS)
@@ -253,6 +257,10 @@ func _input(event: InputEvent) -> void:
             _shortcuts_overlay.visible = false
     elif question_mark:
         _toggle_shortcuts()
+    elif pressed_key == KEY_BRACKETLEFT:
+        _set_page(_page - 1)
+    elif pressed_key == KEY_BRACKETRIGHT:
+        _set_page(_page + 1)
     elif pressed_key == KEY_SPACE:
         _toggle_playback()
     elif pressed_key == RECORD_KEY:
@@ -377,22 +385,91 @@ func _build_step_buttons() -> void:
         _step_cursors.append(cursor)
 
 
-## Shows the knobs for the selected instrument.
+## Fills the eight knob slots for the selected pad and page. Every slot keeps
+## its place: a slot with nothing to control shows a dead knob.
 func _build_knobs() -> void:
     for child in _knob_row.get_children():
+        _knob_row.remove_child(child)
         child.queue_free()
-    _reset_sound_button.disabled = _selected_instrument == ACCENT_ID
-    _refresh_send_knobs()
-    var pad_name := _pad_name(_selected_instrument)
+    var slots: Array[Control] = []
+    slots.resize(DrumSynth.SLOT_COUNT)
     if _selected_instrument == ACCENT_ID:
-        _knob_row.add_child(_make_knob("Amount", DEFAULT_ACCENT_AMOUNT, _engine.accent_amount,
-            func(value: float) -> void: _engine.accent_amount = value, "Accent · Amount"))
-        return
+        if _page == Page.SOUND:
+            slots[0] = _make_knob("Amount", DEFAULT_ACCENT_AMOUNT, _engine.accent_amount,
+                func(value: float) -> void: _engine.accent_amount = value, "Accent · Amount")
+    elif _page == Page.SOUND:
+        _fill_sound_slots(slots)
+    elif _page == Page.FX:
+        _fill_fx_slots(slots)
+    else:
+        _fill_send_slots(slots)
+    for slot in slots.size():
+        var control: Control = slots[slot] if slots[slot] != null else _make_dead_knob()
+        control.custom_minimum_size.x = SLOT_WIDTH
+        _knob_row.add_child(control)
+    _reset_sound_button.disabled = _selected_instrument == ACCENT_ID or _page != Page.SOUND
+    _refresh_page_tabs()
+
+
+func _fill_sound_slots(slots: Array[Control]) -> void:
+    var pad_name := _pad_name(_selected_instrument)
     var settings: Dictionary = _sound_settings[_selected_instrument]
     for parameter: Dictionary in DrumSynth.PARAMETERS[_selected_instrument]:
-        _knob_row.add_child(_make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
-            _on_knob_changed.bind(_selected_instrument, parameter["id"]), "%s · %s" % [pad_name, parameter["name"]]))
-    _build_fx_controls(settings)
+        var knob := _make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
+            _on_knob_changed.bind(_selected_instrument, parameter["id"]), "%s · %s" % [pad_name, parameter["name"]])
+        if parameter["id"] == "tune":
+            knob.set_meta("tune_of", _selected_instrument)
+        slots[parameter["slot"]] = knob
+
+
+## Slot 1: the effect type as three buttons. Slots 2-3: that type's knobs.
+func _fill_fx_slots(slots: Array[Control]) -> void:
+    var settings: Dictionary = _sound_settings[_selected_instrument]
+    var fx_type := int(settings["fx"])
+    var buttons := VBoxContainer.new()
+    buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+    var group := ButtonGroup.new()
+    for index in DrumSynth.FX_NAMES.size():
+        var button := Button.new()
+        button.text = DrumSynth.FX_NAMES[index]
+        button.toggle_mode = true
+        button.button_group = group
+        button.button_pressed = index == fx_type
+        button.focus_mode = Control.FOCUS_NONE
+        button.custom_minimum_size = Vector2(0, 30)
+        _style_button(button, Color("4a4440"), Color("e8892a"), Color("1c1917"))
+        button.pressed.connect(_on_fx_selected.bind(index, _selected_instrument))
+        buttons.add_child(button)
+    slots[0] = buttons
+    var parameters: Array = DrumSynth.FX_PARAMETERS.get(fx_type, [])
+    for index in parameters.size():
+        var parameter: Dictionary = parameters[index]
+        slots[1 + index] = _make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
+            _on_knob_changed.bind(_selected_instrument, parameter["id"]),
+            "%s · %s" % [_pad_name(_selected_instrument), parameter["name"]])
+
+
+## Slots 1-2: this pad's sends. Slots 3-6: the shared reverb and delay.
+func _fill_send_slots(slots: Array[Control]) -> void:
+    var pad_sends: Dictionary = _sends[_selected_instrument]
+    var pad_name := _pad_name(_selected_instrument)
+    slots[0] = _make_knob("Reverb Send", 0.0, pad_sends["reverb"], _on_send_changed.bind("reverb"),
+        "%s · Reverb send" % pad_name)
+    slots[1] = _make_knob("Delay Send", 0.0, pad_sends["delay"], _on_send_changed.bind("delay"),
+        "%s · Delay send" % pad_name)
+    slots[2] = _make_knob("Rev Decay", 0.5, _engine.reverb_decay, _on_reverb_decay_changed,
+        "Reverb · Decay", {}, "decay")
+    slots[3] = _make_knob("Rev Color", 0.5, (_engine.reverb_color + 1.0) * 0.5, _on_reverb_color_changed,
+        "Reverb · Color", {"unit_min": -100, "unit_max": 100, "unit_suffix": "", "show_plus_sign": true}, "decay")
+    var division_names := PackedStringArray()
+    for division: Dictionary in TapeDelay.DIVISIONS:
+        division_names.append(division["name"])
+    var last_division := division_names.size() - 1
+    slots[4] = _make_knob("Delay Time", float(TapeDelay.DEFAULT_DIVISION) / last_division,
+        float(_engine.delay.division) / last_division, _on_delay_time_changed,
+        "Delay · Time", {"labels": division_names, "dial_size": 86.0}, "delay")
+    slots[5] = _make_knob("Feedback", 0.4 / TapeDelay.MAX_FEEDBACK, _engine.delay.feedback / TapeDelay.MAX_FEEDBACK,
+        _on_delay_feedback_changed, "Delay · Feedback", {"unit_max": 110}, "delay")
 
 
 ## Makes a knob that also shows itself on the OLED when turned. `options` sets
@@ -408,7 +485,22 @@ func _make_knob(label_text: String, default: float, value: float, on_change: Cal
     knob.set_value_no_signal(value)
     knob.value_changed.connect(on_change)
     knob.value_changed.connect(func(_value: float) -> void:
-        _oled.show_parameter(oled_title, knob.value_text(), knob.value, graphic))
+        _oled.show_parameter(oled_title, knob.value_text(), knob.value, graphic, _pitch_text(knob)))
+    return knob
+
+
+## For Tune knobs, the pitch they set, such as "61 Hz · B1"; "" otherwise.
+func _pitch_text(knob: Knob) -> String:
+    if not knob.has_meta("tune_of"):
+        return ""
+    var hz := DrumSynth.tune_hz(knob.get_meta("tune_of"), knob.value)
+    return "%d Hz · %s" % [roundi(hz), DrumSynth.note_name(hz)]
+
+
+func _make_dead_knob() -> Knob:
+    var knob := Knob.new()
+    knob.label = ""
+    knob.dead = true
     return knob
 
 
@@ -419,95 +511,30 @@ func _pad_name(pad_id: String) -> String:
     return "Accent"
 
 
-## The pad's effect slot: a type menu, then that type's two knobs.
-func _build_fx_controls(settings: Dictionary) -> void:
-    var divider := VSeparator.new()
-    divider.custom_minimum_size = Vector2(16, 0)
-    _knob_row.add_child(divider)
-
-    var fx_box := VBoxContainer.new()
-    fx_box.alignment = BoxContainer.ALIGNMENT_CENTER
-    var fx_label := Label.new()
-    fx_label.text = "FX"
-    fx_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    fx_label.add_theme_color_override("font_color", Color("b3a99b"))
-    fx_box.add_child(fx_label)
-    var fx_menu := OptionButton.new()
-    fx_menu.focus_mode = Control.FOCUS_NONE
-    fx_menu.custom_minimum_size = Vector2(110, 34)
-    for fx_name: String in DrumSynth.FX_NAMES:
-        fx_menu.add_item(fx_name)
-    var fx_type := int(settings["fx"])
-    fx_menu.select(fx_type)
-    fx_menu.item_selected.connect(_on_fx_selected.bind(_selected_instrument))
-    fx_box.add_child(fx_menu)
-    _knob_row.add_child(fx_box)
-
-    for parameter: Dictionary in DrumSynth.FX_PARAMETERS.get(fx_type, []):
-        _knob_row.add_child(_make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
-            _on_knob_changed.bind(_selected_instrument, parameter["id"]),
-            "%s · %s" % [_pad_name(_selected_instrument), parameter["name"]]))
+## The page tabs above the knobs: Sound, FX and Sends.
+func _build_page_tabs() -> void:
+    var group := ButtonGroup.new()
+    for page in PAGE_NAMES.size():
+        var tab := Button.new()
+        tab.text = PAGE_NAMES[page]
+        tab.toggle_mode = true
+        tab.button_group = group
+        tab.focus_mode = Control.FOCUS_NONE
+        tab.custom_minimum_size = Vector2(90, 30)
+        _style_button(tab, Color("332e2a"), Color("d8cfc0"), Color("1c1917"))
+        tab.pressed.connect(_set_page.bind(page))
+        _page_tabs.add_child(tab)
 
 
-## The effects row: this pad's two sends, then the shared reverb and delay.
-func _build_effects_row() -> void:
-    var sends := _add_effect_group("SENDS")
-    _send_title = sends.get_parent().get_child(0)
-    _send_knobs["reverb"] = _make_knob("Reverb", 0.0, 0.0, _on_send_changed.bind("reverb"), "Reverb send")
-    _send_knobs["delay"] = _make_knob("Delay", 0.0, 0.0, _on_send_changed.bind("delay"), "Delay send")
-    for knob: Knob in _send_knobs.values():
-        sends.add_child(knob)
-
-    var reverb := _add_effect_group("REVERB")
-    _effect_knobs["reverb_decay"] = _make_knob("Decay", 0.5, 0.5, _on_reverb_decay_changed,
-        "Reverb · Decay", {}, "decay")
-    _effect_knobs["reverb_color"] = _make_knob("Color", 0.5, 0.5, _on_reverb_color_changed,
-        "Reverb · Color", {"unit_min": -100, "unit_max": 100, "unit_suffix": "", "show_plus_sign": true}, "decay")
-    reverb.add_child(_effect_knobs["reverb_decay"])
-    reverb.add_child(_effect_knobs["reverb_color"])
-
-    var delay := _add_effect_group("DELAY")
-    var division_names := PackedStringArray()
-    for division: Dictionary in TapeDelay.DIVISIONS:
-        division_names.append(division["name"])
-    var default_time := float(TapeDelay.DEFAULT_DIVISION) / (division_names.size() - 1)
-    _effect_knobs["delay_division"] = _make_knob("Time", default_time, default_time, _on_delay_time_changed,
-        "Delay · Time", {"labels": division_names, "dial_size": 96.0}, "delay")
-    var default_feedback := 0.4 / TapeDelay.MAX_FEEDBACK
-    _effect_knobs["delay_feedback"] = _make_knob("Feedback", default_feedback, default_feedback,
-        _on_delay_feedback_changed, "Delay · Feedback", {"unit_max": 110}, "delay")
-    delay.add_child(_effect_knobs["delay_division"])
-    delay.add_child(_effect_knobs["delay_feedback"])
+func _refresh_page_tabs() -> void:
+    for page in _page_tabs.get_child_count():
+        var tab: Button = _page_tabs.get_child(page)
+        tab.set_pressed_no_signal(page == _page)
 
 
-## Adds a titled group to the effects row and returns the row its knobs go in.
-func _add_effect_group(title: String) -> HBoxContainer:
-    if _effects_row.get_child_count() > 0:
-        var divider := VSeparator.new()
-        divider.custom_minimum_size = Vector2(24, 0)
-        _effects_row.add_child(divider)
-    var group := VBoxContainer.new()
-    var label := Label.new()
-    label.text = title
-    label.add_theme_color_override("font_color", LABEL_COLOR)
-    group.add_child(label)
-    var knobs := HBoxContainer.new()
-    knobs.add_theme_constant_override("separation", 12)
-    knobs.alignment = BoxContainer.ALIGNMENT_END
-    group.add_child(knobs)
-    _effects_row.add_child(group)
-    return knobs
-
-
-## Shows the selected pad's sends (the accent row has none).
-func _refresh_send_knobs() -> void:
-    var is_drum := _selected_instrument != ACCENT_ID
-    _send_title.text = "SENDS · %s" % _pad_name(_selected_instrument).to_upper() if is_drum else "SENDS  (pick a drum)"
-    for send_id: String in _send_knobs:
-        var knob: Knob = _send_knobs[send_id]
-        knob.visible = is_drum
-        if is_drum:
-            knob.set_value_no_signal(_sends[_selected_instrument][send_id])
+func _set_page(page: int) -> void:
+    _page = posmod(page, PAGE_NAMES.size())
+    _build_knobs()
 
 
 func _on_send_changed(value: float, send_id: String) -> void:
@@ -536,20 +563,12 @@ func _on_delay_feedback_changed(value: float) -> void:
 
 
 ## Sets the shared reverb and delay (from defaults or a loaded pattern) without
-## popping up the OLED.
+## popping up the OLED. The knobs read these values when the page is built.
 func _apply_effects(effects: Dictionary) -> void:
-    var knob_values := {
-        "reverb_decay": effects["reverb_decay"],
-        "reverb_color": (effects["reverb_color"] + 1.0) * 0.5,
-        "delay_division": float(effects["delay_division"]) / (TapeDelay.DIVISIONS.size() - 1),
-        "delay_feedback": effects["delay_feedback"] / TapeDelay.MAX_FEEDBACK,
-    }
-    _on_reverb_decay_changed(knob_values["reverb_decay"])
-    _on_reverb_color_changed(knob_values["reverb_color"])
-    _on_delay_time_changed(knob_values["delay_division"])
-    _on_delay_feedback_changed(knob_values["delay_feedback"])
-    for effect_id: String in knob_values:
-        _effect_knobs[effect_id].set_value_no_signal(knob_values[effect_id])
+    _on_reverb_decay_changed(effects["reverb_decay"])
+    _on_reverb_color_changed((effects["reverb_color"] + 1.0) * 0.5)
+    _on_delay_time_changed(float(effects["delay_division"]) / (TapeDelay.DIVISIONS.size() - 1))
+    _on_delay_feedback_changed(effects["delay_feedback"] / TapeDelay.MAX_FEEDBACK)
 
 
 func _effects_for_saving() -> Dictionary:
@@ -624,7 +643,7 @@ func _toggle_shortcuts() -> void:
 func _on_fx_selected(fx_type: int, instrument_id: String) -> void:
     _sound_settings[instrument_id]["fx"] = fx_type
     _rebuild_sound_in_background(instrument_id)
-    _build_knobs.call_deferred()  # Not right away: the menu is still handling its click.
+    _build_knobs.call_deferred()  # Not right away: the button is still handling its click.
 
 
 ## Gives a button flat colors: `off_color` normally, `on_color` when toggled on.

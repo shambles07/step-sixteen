@@ -238,10 +238,19 @@ unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="SoundLabel" type="Label" parent="Margin/Layout"]
+[node name="PageRow" type="HBoxContainer" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="PageTabs" type="HBoxContainer" parent="Margin/Layout/PageRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PageHint" type="Label" parent="Margin/Layout/PageRow"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
-text = "SOUND  (drag or scroll a knob, double-click to reset, or click its value to type)"
+text = "[ and ] flip pages. Drag or scroll a knob, double-click to reset, or click its value to type."
 
 [node name="SoundRow" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
@@ -249,6 +258,7 @@ theme_override_constants/separation = 12
 
 [node name="KnobRow" type="HBoxContainer" parent="Margin/Layout/SoundRow"]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 150)
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 12
@@ -267,16 +277,6 @@ layout_mode = 2
 script = ExtResource("2_knob")
 label = "Master"
 default_value = 0.6
-
-[node name="EffectsLabel" type="Label" parent="Margin/Layout"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
-text = "EFFECTS  (sends are per pad; reverb and delay are shared by all pads)"
-
-[node name="EffectsRow" type="HBoxContainer" parent="Margin/Layout"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_constants/separation = 12
 
 [node name="Spacer" type="Control" parent="Margin/Layout"]
 layout_mode = 2
