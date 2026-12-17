@@ -1,4 +1,4 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://scripts/sequencer.gd" id="1_sequencer"]
 [ext_resource type="Script" path="res://scripts/knob.gd" id="2_knob"]
@@ -17,6 +17,22 @@ content_margin_left = 16.0
 content_margin_top = 8.0
 content_margin_right = 16.0
 content_margin_bottom = 8.0
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_section"]
+bg_color = Color(0.16, 0.15, 0.14, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.32, 0.29, 0.27, 1)
+corner_radius_top_left = 8
+corner_radius_top_right = 8
+corner_radius_bottom_right = 8
+corner_radius_bottom_left = 8
+content_margin_left = 14.0
+content_margin_top = 10.0
+content_margin_right = 14.0
+content_margin_bottom = 12.0
 
 [node name="Sequencer" type="Control"]
 layout_mode = 3
@@ -86,7 +102,7 @@ custom_minimum_size = Vector2(120, 40)
 layout_mode = 2
 size_flags_vertical = 4
 focus_mode = 0
-text = "?  Shortcuts"
+text = "Shortcuts"
 
 [node name="Controls" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
@@ -94,40 +110,40 @@ theme_override_constants/separation = 10
 
 [node name="PlayButton" type="Button" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(120, 40)
+custom_minimum_size = Vector2(118, 40)
 layout_mode = 2
 focus_mode = 0
-text = "Start  Space"
+text = "Start"
 
 [node name="RecordButton" type="Button" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(90, 40)
+custom_minimum_size = Vector2(112, 40)
 layout_mode = 2
 focus_mode = 0
 theme_override_colors/font_pressed_color = Color(1, 0.3, 0.25, 1)
 theme_override_colors/font_hover_pressed_color = Color(1, 0.4, 0.35, 1)
 toggle_mode = true
-text = "● Record  Z"
+text = "● Record"
 
 [node name="MetronomeButton" type="Button" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(110, 40)
+custom_minimum_size = Vector2(132, 40)
 layout_mode = 2
 focus_mode = 0
 theme_override_colors/font_pressed_color = Color(0.36, 0.78, 1, 1)
 theme_override_colors/font_hover_pressed_color = Color(0.5, 0.85, 1, 1)
 toggle_mode = true
-text = "Metronome  C"
+text = "Metronome"
 
 [node name="StepInputButton" type="Button" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(110, 40)
+custom_minimum_size = Vector2(130, 40)
 layout_mode = 2
 focus_mode = 0
 theme_override_colors/font_pressed_color = Color(0.36, 0.78, 1, 1)
 theme_override_colors/font_hover_pressed_color = Color(0.5, 0.85, 1, 1)
 toggle_mode = true
-text = "Step Input  X"
+text = "Step Input"
 
 [node name="TempoLabel" type="Label" parent="Margin/Layout/Controls"]
 layout_mode = 2
@@ -135,7 +151,7 @@ text = "  Tempo"
 
 [node name="TempoSlider" type="HSlider" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(120, 0)
+custom_minimum_size = Vector2(90, 0)
 layout_mode = 2
 size_flags_vertical = 4
 focus_mode = 0
@@ -155,7 +171,7 @@ text = "Swing"
 
 [node name="SwingSlider" type="HSlider" parent="Margin/Layout/Controls"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(90, 0)
+custom_minimum_size = Vector2(70, 0)
 layout_mode = 2
 size_flags_vertical = 4
 focus_mode = 0
@@ -184,86 +200,110 @@ custom_minimum_size = Vector2(90, 40)
 layout_mode = 2
 focus_mode = 0
 
-[node name="InstrumentLabel" type="Label" parent="Margin/Layout"]
+[node name="InstrumentPanel" type="PanelContainer" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_section")
+
+[node name="InstrumentBox" type="VBoxContainer" parent="Margin/Layout/InstrumentPanel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="InstrumentLabel" type="Label" parent="Margin/Layout/InstrumentPanel/InstrumentBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
 text = "INSTRUMENT  (click, or play with the keys shown)"
 
-[node name="InstrumentRow" type="HBoxContainer" parent="Margin/Layout"]
+[node name="InstrumentRow" type="HBoxContainer" parent="Margin/Layout/InstrumentPanel/InstrumentBox"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="StepHeader" type="HBoxContainer" parent="Margin/Layout"]
+[node name="StepsPanel" type="PanelContainer" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_section")
+
+[node name="StepsBox" type="VBoxContainer" parent="Margin/Layout/StepsPanel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="StepHeader" type="HBoxContainer" parent="Margin/Layout/StepsPanel/StepsBox"]
 custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 theme_override_constants/separation = 10
 
-[node name="StepLabel" type="Label" parent="Margin/Layout/StepHeader"]
+[node name="StepLabel" type="Label" parent="Margin/Layout/StepsPanel/StepsBox/StepHeader"]
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
 text = "STEPS"
 
-[node name="RestButton" type="Button" parent="Margin/Layout/StepHeader"]
+[node name="RestButton" type="Button" parent="Margin/Layout/StepsPanel/StepsBox/StepHeader"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(90, 32)
 layout_mode = 2
 focus_mode = 0
-text = "Rest  '"
+text = "Rest"
 
-[node name="TieButton" type="Button" parent="Margin/Layout/StepHeader"]
+[node name="TieButton" type="Button" parent="Margin/Layout/StepsPanel/StepsBox/StepHeader"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(90, 32)
 layout_mode = 2
 focus_mode = 0
-text = "Tie  ;"
+text = "Tie"
 
-[node name="ClearButton" type="Button" parent="Margin/Layout/StepHeader"]
+[node name="ClearButton" type="Button" parent="Margin/Layout/StepsPanel/StepsBox/StepHeader"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(100, 32)
 layout_mode = 2
 focus_mode = 0
 text = "Clear row"
 
-[node name="ClearAllButton" type="Button" parent="Margin/Layout/StepHeader"]
+[node name="ClearAllButton" type="Button" parent="Margin/Layout/StepsPanel/StepsBox/StepHeader"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(100, 32)
 layout_mode = 2
 focus_mode = 0
 text = "Clear all"
 
-[node name="StepRow" type="HBoxContainer" parent="Margin/Layout"]
+[node name="StepRow" type="HBoxContainer" parent="Margin/Layout/StepsPanel/StepsBox"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="PageRow" type="HBoxContainer" parent="Margin/Layout"]
+[node name="KnobPanel" type="PanelContainer" parent="Margin/Layout"]
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_section")
+
+[node name="KnobBox" type="VBoxContainer" parent="Margin/Layout/KnobPanel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="PageRow" type="HBoxContainer" parent="Margin/Layout/KnobPanel/KnobBox"]
 layout_mode = 2
 theme_override_constants/separation = 16
 
-[node name="PageTabs" type="HBoxContainer" parent="Margin/Layout/PageRow"]
+[node name="PageTabs" type="HBoxContainer" parent="Margin/Layout/KnobPanel/KnobBox/PageRow"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 4
 
-[node name="PageHint" type="Label" parent="Margin/Layout/PageRow"]
+[node name="PageHint" type="Label" parent="Margin/Layout/KnobPanel/KnobBox/PageRow"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
 text = "[ and ] flip pages. Hold a step key (or Option-click a step) and turn knobs to lock them to that step."
 
-[node name="SoundRow" type="HBoxContainer" parent="Margin/Layout"]
+[node name="SoundRow" type="HBoxContainer" parent="Margin/Layout/KnobPanel/KnobBox"]
 layout_mode = 2
 theme_override_constants/separation = 12
 
-[node name="KnobRow" type="HBoxContainer" parent="Margin/Layout/SoundRow"]
+[node name="KnobRow" type="HBoxContainer" parent="Margin/Layout/KnobPanel/KnobBox/SoundRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 150)
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 12
 
-[node name="ResetSoundButton" type="Button" parent="Margin/Layout/SoundRow"]
+[node name="ResetSoundButton" type="Button" parent="Margin/Layout/KnobPanel/KnobBox/SoundRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(110, 36)
 layout_mode = 2
@@ -271,7 +311,7 @@ size_flags_vertical = 4
 focus_mode = 0
 text = "Reset sound"
 
-[node name="MasterKnob" type="VBoxContainer" parent="Margin/Layout/SoundRow"]
+[node name="MasterKnob" type="VBoxContainer" parent="Margin/Layout/KnobPanel/KnobBox/SoundRow"]
 unique_name_in_owner = true
 layout_mode = 2
 script = ExtResource("2_knob")

@@ -18,7 +18,9 @@ extends RefCounted
 ##         "reverb_decay": 0.5,       # 0 .. 1
 ##         "reverb_color": 0.0,       # -1 (dark) .. 1 (bright)
 ##         "delay_division": 12,      # index into TapeDelay.DIVISIONS
-##         "delay_feedback": 0.4      # 0 .. 1.1
+##         "delay_feedback": 0.4,     # 0 .. 1.1
+##         "delay_sync": true,        # false = free time in ms
+##         "delay_ms": 375            # 1 .. 2000
 ##     },
 ##     "locks": { "kick": { "4": { "tune": 0.7, "send_delay": 0.5 } }, ... }
 ##                # parameter locks: step (0-15) -> knob id or send -> 0 .. 1
@@ -148,6 +150,8 @@ static func load_pattern(pattern_name: String, parameters: Dictionary, step_coun
         "delay_division": clampi(int(_number_or(saved_effects.get("delay_division"), TapeDelay.DEFAULT_DIVISION)),
             0, TapeDelay.DIVISIONS.size() - 1),
         "delay_feedback": clampf(_number_or(saved_effects.get("delay_feedback"), 0.4), 0.0, TapeDelay.MAX_FEEDBACK),
+        "delay_sync": saved_effects.get("delay_sync", true) != false,
+        "delay_ms": clampf(_number_or(saved_effects.get("delay_ms"), 375.0), TapeDelay.MIN_MS, TapeDelay.MAX_MS),
     }
 
     var accents: Array[int] = []

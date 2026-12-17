@@ -46,6 +46,7 @@ const PARAMETERS := {
     "rimshot": [
         {"id": "level", "name": "Level", "default": 0.7, "slot": 0},
         {"id": "tune", "name": "Tune", "default": 0.5, "slot": 1},
+        {"id": "decay", "name": "Decay", "default": 0.2, "slot": 2},
     ],
     "clap": [
         {"id": "level", "name": "Level", "default": 0.8, "slot": 0},
@@ -269,37 +270,42 @@ static func _snare(rate: float, p: Dictionary) -> PackedFloat32Array:
     return samples
 
 
-## Rimshot: two high tones with a very fast decay, for a sharp "tick".
+## Rimshot: two high tones with a fast decay, for a sharp "tick". Decay lets
+## it ring from a click (about 30 ms) to a woody knock (about 300 ms).
 static func _rimshot(rate: float, p: Dictionary) -> PackedFloat32Array:
     var pitch := tune_hz("rimshot", p["tune"]) / 470.0
-    var samples := _empty(rate, 0.06)
+    var length: float = 0.03 + p["decay"] * 0.27
+    var samples := _empty(rate, length)
     var fm := _fm_settings(p)
     for i in samples.size():
         var t := i / rate
         var bend := fm[1] * sin(TAU * 470.0 * pitch * fm[0] * t)
         var tone := sin(TAU * 1700.0 * pitch * t + bend) * 0.6 + sin(TAU * 470.0 * pitch * t + bend) * 0.4
-        samples[i] = tone * exp(-t * 80.0) * p["level"]
+        samples[i] = tone * _decay(t, length) * p["level"]
     return samples
 
 
 ## Clap: band-limited noise with three quick bursts followed by a tail, like
-## several hands clapping almost at once. Tone moves the noise band up.
+## several hands clapping almost at once. Tone moves the noise band up. Decay
+## stretches the whole clap: the bursts spread apart and ring longer, and the
+## tail grows, from a tight snap to a big, loose room clap.
 static func _clap(rate: float, p: Dictionary) -> PackedFloat32Array:
-    var length: float = 0.12 + p["decay"] * 0.5
+    var stretch: float = 0.6 + p["decay"] * 1.4
+    var length: float = 0.1 + p["decay"] * 0.8
     var samples := _empty(rate, length)
     var low_cut: float = 500.0 + p["tone"] * 1000.0
     var high_cut: float = 1200.0 + p["tone"] * 4000.0
     var noise := _lowpass(_highpass(_noise(samples.size()), rate, low_cut), rate, high_cut)
     if p["fx"] == Fx.FM:
         noise = _phase_modulate(noise, rate, 1000.0 * _fm_settings(p)[0], p["fm_amount"])
-    var burst_starts := [0.0, 0.011, 0.022]
-    var tail_start := 0.03
+    var burst_starts := [0.0, 0.011 * stretch, 0.022 * stretch]
+    var tail_start := 0.03 * stretch
     for i in samples.size():
         var t := i / rate
         var envelope := 0.0
         for start: float in burst_starts:
             if t >= start:
-                envelope += exp(-(t - start) * 180.0)
+                envelope += exp(-(t - start) * 180.0 / stretch)
         if t >= tail_start:
             envelope += _decay(t - tail_start, length - tail_start) * 0.7
         samples[i] = noise[i] * envelope * 1.6 * p["level"]

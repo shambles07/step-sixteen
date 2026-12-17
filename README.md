@@ -40,6 +40,8 @@ Press **?** (Shift + /) in the app to see this list.
 | A S D F G H J K | Play a drum and select it |
 | L | Select the accent row |
 | Shift + pad key | Select a pad without playing it |
+| Cmd + pad key | Mute / unmute that drum |
+| Ctrl + pad key | Solo / unsolo that drum |
 | 1-8, Q-I | Toggle steps 1-16 of the selected drum |
 | ' | Rest (step input) |
 | ; | Tie (step input) |
@@ -47,12 +49,12 @@ Press **?** (Shift + /) in the app to see this list.
 | Option + pad key | Add a hit without moving the cursor (step input) |
 | [ and ] | Previous / next knob page |
 | Hold step key + turn knob | Lock that knob's value to the step |
-| Option + click step | Latch a step for locking (Option-click again or Esc to let go) |
+| Option + click steps | Select several steps to lock together (Esc clears) |
 | ? / Esc | Show / close the shortcut list |
 
 Knobs:
-- Drag up or down to turn a knob. Hold Shift for fine control.
-- Scroll with a mouse wheel or trackpad to move one step.
+- Drag up or down to turn a knob. Hold Option for fine control.
+- Scroll, or press Up / Down while hovering, to move one step (Cmd: 5, Shift: 10).
 - Double-click a knob to reset it.
 - Click a knob's value to type a number. In that box, Up and Down move it by 1, Cmd + arrow by 5, and Shift + arrow by 10.
 

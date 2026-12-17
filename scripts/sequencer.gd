@@ -51,7 +51,7 @@ const DEFAULT_EFFECTS := {
     "delay_feedback": 0.4,
 }
 const ACCENT_ID := "accent"
-const BASE_WINDOW_SIZE := Vector2(1240, 780)
+const BASE_WINDOW_SIZE := Vector2(1240, 860)
 const ZOOM_LEVELS := [0.75, 1.0, 1.25, 1.5, 2.0]
 const SETTINGS_PATH := "user://settings.cfg"
 const ACCENT_KEY := KEY_L
@@ -108,22 +108,24 @@ const SHORTCUTS := [
     ["A S D F G H J K", "Play a drum and select it"],
     ["L", "Select the accent row"],
     ["Shift + pad key", "Select a pad without playing it"],
+    ["Cmd + pad key", "Mute / unmute that drum"],
+    ["Ctrl + pad key", "Solo / unsolo that drum"],
     ["1-8, Q-I", "Toggle steps 1-16"],
     ["'", "Rest (step input)"],
     [";", "Tie (step input)"],
     ["Left / Right", "Move the cursor (step input)"],
     ["Option + pad key", "Add a hit without moving (step input)"],
     ["Hold step key + knob", "Lock that knob's value to the step"],
-    ["Option + click step", "Hold a step for locking (click again to let go)"],
+    ["Option + click steps", "Select steps to lock together (Esc clears)"],
     ["[ and ]", "Previous / next knob page"],
     ["?", "Show or hide this list"],
     ["Esc", "Close this list"],
 ]
 const KNOB_TIPS := [
-    ["Drag up / down", "Turn a knob (hold Shift for fine)"],
-    ["Scroll", "Turn a knob one step"],
+    ["Drag up / down", "Turn a knob (hold Option for fine)"],
+    ["Scroll or Up / Down", "Over a knob or in its value box: 1 step"],
+    ["+ Cmd / + Shift", "5 steps / 10 steps"],
     ["Double-click", "Reset a knob"],
-    ["Up / Down", "In a value box: 1 step (Cmd 5, Shift 10)"],
 ]
 
 @onready var _audio_player: AudioStreamPlayer = %AudioPlayer
@@ -167,14 +169,16 @@ var _sends := {}
 ## Parameter locks: instrument id -> {step -> {knob or send lock id -> 0..1}}.
 ## The engine reads this too.
 var _locks := {}
-## The step being held for locking, or -1.
-var _held_step := -1
-## True when the held step was latched with Option-click (stays held).
+## Steps selected for locking: one held step, or several Option-clicked ones.
+var _lock_steps: Array[int] = []
+## True when the steps were selected with Option-click (they stay selected).
 var _held_latched := false
 ## True once a knob was turned while the step was held, so letting go of the
 ## step doesn't also toggle it.
 var _lock_edited := false
 var _lock_marks: Array[ColorRect] = []
+var _page_key_left: Label
+var _page_key_right: Label
 ## Which page of knobs is showing (Sound, FX or Sends).
 var _page := Page.SOUND
 var _shortcuts_overlay: ColorRect
@@ -226,6 +230,7 @@ func _ready() -> void:
     _build_step_buttons()
     _build_zoom_options()
     _build_page_tabs()
+    _add_key_badges()
     _build_shortcuts_panel()
     _connect_controls()
     _apply_effects(DEFAULT_EFFECTS)
@@ -270,7 +275,15 @@ func _input(event: InputEvent) -> void:
     if key and not key.pressed and not typing and key.physical_keycode in STEP_KEYS:
         _release_step(STEP_KEYS.find(key.physical_keycode))
         return
-    if key == null or not key.pressed or key.echo or typing or key.is_command_or_control_pressed():
+    if key == null or not key.pressed or key.echo or typing:
+        return
+    # Cmd + pad key mutes that drum, Ctrl + pad key solos it. Other Cmd/Ctrl
+    # combinations are left alone (Cmd+Q and friends).
+    if key.meta_pressed or key.ctrl_pressed:
+        var pad := _pad_for_key(key.physical_keycode)
+        if pad != "" and pad != ACCENT_ID:
+            _toggle_mute_or_solo(pad, key.ctrl_pressed)
+            get_viewport().set_input_as_handled()
         return
     var handled := true
     var pressed_key := key.physical_keycode
@@ -285,8 +298,10 @@ func _input(event: InputEvent) -> void:
         _toggle_shortcuts()
     elif pressed_key == KEY_BRACKETLEFT:
         _set_page(_page - 1)
+        _pop(_page_key_left, 2.5)
     elif pressed_key == KEY_BRACKETRIGHT:
         _set_page(_page + 1)
+        _pop(_page_key_right, 2.5)
     elif pressed_key == KEY_SPACE:
         _toggle_playback()
     elif pressed_key == RECORD_KEY:
@@ -449,11 +464,10 @@ func _build_knobs() -> void:
 
 
 func _fill_sound_slots(slots: Array[Control]) -> void:
-    var settings := _settings_for_step(_selected_instrument, _held_step)
+    var settings: Dictionary = _sound_settings[_selected_instrument]
     for parameter: Dictionary in DrumSynth.PARAMETERS[_selected_instrument]:
-        var knob := _make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
-            _on_knob_changed.bind(_selected_instrument, parameter["id"]), _knob_title(parameter["name"]))
-        knob.locked = _is_locked(parameter["id"])
+        var knob := _make_lockable_knob(parameter["name"], parameter["default"], parameter["id"],
+            settings[parameter["id"]], _on_knob_changed.bind(_selected_instrument, parameter["id"]))
         if parameter["id"] == "tune":
             knob.set_meta("tune_of", _selected_instrument)
         slots[parameter["slot"]] = knob
@@ -461,7 +475,7 @@ func _fill_sound_slots(slots: Array[Control]) -> void:
 
 ## Slot 1: the effect type as three buttons. Slots 2-3: that type's knobs.
 func _fill_fx_slots(slots: Array[Control]) -> void:
-    var settings := _settings_for_step(_selected_instrument, _held_step)
+    var settings: Dictionary = _sound_settings[_selected_instrument]
     var fx_type := int(settings["fx"])
     var buttons := VBoxContainer.new()
     buttons.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -482,24 +496,16 @@ func _fill_fx_slots(slots: Array[Control]) -> void:
     var parameters: Array = DrumSynth.FX_PARAMETERS.get(fx_type, [])
     for index in parameters.size():
         var parameter: Dictionary = parameters[index]
-        var knob := _make_knob(parameter["name"], parameter["default"], settings[parameter["id"]],
-            _on_knob_changed.bind(_selected_instrument, parameter["id"]), _knob_title(parameter["name"]))
-        knob.locked = _is_locked(parameter["id"])
-        slots[1 + index] = knob
+        slots[1 + index] = _make_lockable_knob(parameter["name"], parameter["default"], parameter["id"],
+            settings[parameter["id"]], _on_knob_changed.bind(_selected_instrument, parameter["id"]))
 
 
 ## Slots 1-2: this pad's sends. Slots 3-6: the shared reverb and delay
 ## (shared settings can't be locked to a step, so they rest while one is held).
 func _fill_send_slots(slots: Array[Control]) -> void:
     for send_id: String in ["reverb", "delay"]:
-        var lock_id: String = SEND_LOCK_IDS[send_id]
-        var value: float = _sends[_selected_instrument][send_id]
-        if _is_locked(lock_id):
-            value = _locks[_selected_instrument][_held_step][lock_id]
-        var send_name := "%s Send" % send_id.capitalize()
-        var knob := _make_knob(send_name, 0.0, value, _on_send_changed.bind(send_id), _knob_title(send_name))
-        knob.locked = _is_locked(lock_id)
-        slots[0 if send_id == "reverb" else 1] = knob
+        slots[0 if send_id == "reverb" else 1] = _make_lockable_knob("%s Send" % send_id.capitalize(), 0.0,
+            SEND_LOCK_IDS[send_id], _sends[_selected_instrument][send_id], _on_send_changed.bind(send_id))
     if _is_locking():
         return
     slots[2] = _make_knob("Rev Decay", 0.5, _engine.reverb_decay, _on_reverb_decay_changed,
@@ -510,11 +516,54 @@ func _fill_send_slots(slots: Array[Control]) -> void:
     for division: Dictionary in TapeDelay.DIVISIONS:
         division_names.append(division["name"])
     var last_division := division_names.size() - 1
-    slots[4] = _make_knob("Delay Time", float(TapeDelay.DEFAULT_DIVISION) / last_division,
-        float(_engine.delay.division) / last_division, _on_delay_time_changed,
-        "Delay · Time", {"labels": division_names, "dial_size": 86.0}, "delay")
+    if _engine.delay.synced:
+        slots[4] = _make_knob("Delay Time", float(TapeDelay.DEFAULT_DIVISION) / last_division,
+            float(_engine.delay.division) / last_division, _on_delay_time_changed,
+            "Delay · Time", {"labels": division_names, "dial_size": 86.0}, "delay")
+    else:
+        slots[4] = _make_knob("Delay Time", _ms_to_knob(375.0), _ms_to_knob(_engine.delay.milliseconds),
+            _on_delay_ms_changed, "Delay · Time",
+            {"unit_min": TapeDelay.MIN_MS, "unit_max": TapeDelay.MAX_MS, "unit_suffix": " ms", "dial_size": 86.0}, "delay")
     slots[5] = _make_knob("Feedback", 0.4 / TapeDelay.MAX_FEEDBACK, _engine.delay.feedback / TapeDelay.MAX_FEEDBACK,
         _on_delay_feedback_changed, "Delay · Feedback", {"unit_max": 110}, "delay")
+    slots[6] = _make_sync_switch()
+
+
+## Switches the delay time between tempo sync (note lengths) and free ms.
+func _make_sync_switch() -> Control:
+    var box := VBoxContainer.new()
+    box.alignment = BoxContainer.ALIGNMENT_CENTER
+    var group := ButtonGroup.new()
+    for synced: bool in [true, false]:
+        var button := Button.new()
+        button.text = "Sync" if synced else "ms"
+        button.toggle_mode = true
+        button.button_group = group
+        button.button_pressed = _engine.delay.synced == synced
+        button.focus_mode = Control.FOCUS_NONE
+        button.custom_minimum_size = Vector2(0, 30)
+        _style_button(button, Color("4a4440"), Color("e8892a"), Color("1c1917"))
+        button.pressed.connect(_set_delay_synced.bind(synced))
+        box.add_child(button)
+    return box
+
+
+func _set_delay_synced(synced: bool) -> void:
+    _engine.delay.synced = synced
+    _oled.delay_time = _delay_time_amount()
+    _build_knobs.call_deferred()  # Not right away: the button is still handling its click.
+
+
+## The ms knob works in whole milliseconds, 1 .. 2000.
+func _ms_to_knob(milliseconds: float) -> float:
+    return (milliseconds - TapeDelay.MIN_MS) / (TapeDelay.MAX_MS - TapeDelay.MIN_MS)
+
+
+## Delay time as 0..1 for the OLED's dot spacing, in either mode.
+func _delay_time_amount() -> float:
+    if _engine.delay.synced:
+        return float(_engine.delay.division) / (TapeDelay.DIVISIONS.size() - 1)
+    return _ms_to_knob(_engine.delay.milliseconds)
 
 
 ## Makes a knob that also shows itself on the OLED when turned. `options` sets
@@ -543,12 +592,31 @@ func _pitch_text(knob: Knob) -> String:
     return "%d Hz · %s" % [roundi(hz), DrumSynth.note_name(hz)]
 
 
-## The OLED title for a pad knob: "Kick · Tune", or "Step 5 · Tune" while
-## locking a step.
+## A pad knob that can be locked: while steps are selected it shows their
+## locked value (blue ring), or "mixed" if the selected steps disagree.
+func _make_lockable_knob(knob_name: String, default: float, lock_id: String, base_value: float,
+        on_change: Callable) -> Knob:
+    var shown: Variant = _lock_value(lock_id, base_value)
+    var knob := _make_knob(knob_name, default, base_value if shown == null else shown, on_change,
+        _knob_title(knob_name))
+    knob.locked = _is_locked(lock_id)
+    knob.mixed = shown == null
+    return knob
+
+
+## The OLED title for a pad knob: "Kick · Tune", or "Lock step 5 · Tune"
+## while locking.
 func _knob_title(knob_name: String) -> String:
     if _is_locking():
-        return "Lock step %d · %s" % [_held_step + 1, knob_name]
+        return "%s · %s" % [_lock_label(), knob_name]
     return "%s · %s" % [_pad_name(_selected_instrument), knob_name]
+
+
+## "Lock step 5", or "Lock 3 steps".
+func _lock_label() -> String:
+    if _lock_steps.size() == 1:
+        return "Lock step %d" % (_lock_steps[0] + 1)
+    return "Lock %d steps" % _lock_steps.size()
 
 
 func _make_dead_knob() -> Knob:
@@ -565,8 +633,11 @@ func _pad_name(pad_id: String) -> String:
     return "Accent"
 
 
-## The page tabs above the knobs: Sound, FX and Sends.
+## The page tabs above the knobs: Sound, FX and Sends, between [ and ] key
+## badges that bounce when those keys flip the page.
 func _build_page_tabs() -> void:
+    _page_key_left = _make_key_badge("[")
+    _page_tabs.add_child(_page_key_left)
     var group := ButtonGroup.new()
     for page in PAGE_NAMES.size():
         var tab := Button.new()
@@ -578,12 +649,58 @@ func _build_page_tabs() -> void:
         _style_button(tab, Color("332e2a"), Color("d8cfc0"), Color("1c1917"))
         tab.pressed.connect(_set_page.bind(page))
         _page_tabs.add_child(tab)
+    _page_key_right = _make_key_badge("]")
+    _page_tabs.add_child(_page_key_right)
 
 
 func _refresh_page_tabs() -> void:
-    for page in _page_tabs.get_child_count():
-        var tab: Button = _page_tabs.get_child(page)
+    for page in PAGE_NAMES.size():
+        var tab: Button = _page_tabs.get_child(page + 1)  # After the [ badge.
         tab.set_pressed_no_signal(page == _page)
+
+
+## A keyboard key drawn as a small rounded box, such as "Z" or "Space".
+func _make_key_badge(key_text: String) -> Label:
+    var badge := Label.new()
+    badge.text = key_text
+    badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+    badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    badge.add_theme_font_size_override("font_size", 11)
+    badge.add_theme_color_override("font_color", Color("e8e2d8"))
+    var box := StyleBoxFlat.new()
+    box.bg_color = Color(0, 0, 0, 0.3)
+    box.border_color = Color(1, 1, 1, 0.35)
+    box.set_border_width_all(1)
+    box.set_corner_radius_all(4)
+    box.content_margin_left = 6
+    box.content_margin_right = 6
+    box.content_margin_top = 1
+    box.content_margin_bottom = 1
+    badge.add_theme_stylebox_override("normal", box)
+    return badge
+
+
+## Puts a key badge at the right end of a button and moves its text left.
+func _add_key_badge(button: Button, key_text: String) -> void:
+    var badge := _make_key_badge(key_text)
+    button.add_child(badge)
+    badge.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT, Control.PRESET_MODE_MINSIZE, 8)
+    button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+
+
+func _add_key_badges() -> void:
+    _add_key_badge(_play_button, "Space")
+    _add_key_badge(_record_button, OS.get_keycode_string(RECORD_KEY))
+    _add_key_badge(_metronome_button, OS.get_keycode_string(METRONOME_KEY))
+    _add_key_badge(_step_input_button, OS.get_keycode_string(STEP_INPUT_KEY))
+    _add_key_badge(_rest_button, "'")
+    _add_key_badge(_tie_button, ";")
+    _add_key_badge(_shortcuts_button, "?")
+    for instrument in INSTRUMENTS:
+        _add_key_badge(_instrument_buttons[instrument["id"]], OS.get_keycode_string(instrument["key"]))
+    _add_key_badge(_instrument_buttons[ACCENT_ID], OS.get_keycode_string(ACCENT_KEY))
 
 
 func _set_page(page: int) -> void:
@@ -613,6 +730,11 @@ func _on_delay_time_changed(value: float) -> void:
     _oled.delay_time = value
 
 
+func _on_delay_ms_changed(value: float) -> void:
+    _engine.delay.milliseconds = roundf(lerpf(TapeDelay.MIN_MS, TapeDelay.MAX_MS, value))
+    _oled.delay_time = value
+
+
 func _on_delay_feedback_changed(value: float) -> void:
     _engine.delay.feedback = value * TapeDelay.MAX_FEEDBACK
     _oled.delay_feedback = value * TapeDelay.MAX_FEEDBACK
@@ -625,6 +747,9 @@ func _apply_effects(effects: Dictionary) -> void:
     _on_reverb_color_changed((effects["reverb_color"] + 1.0) * 0.5)
     _on_delay_time_changed(float(effects["delay_division"]) / (TapeDelay.DIVISIONS.size() - 1))
     _on_delay_feedback_changed(effects["delay_feedback"] / TapeDelay.MAX_FEEDBACK)
+    _engine.delay.milliseconds = effects.get("delay_ms", 375.0)
+    _engine.delay.synced = effects.get("delay_sync", true)
+    _oled.delay_time = _delay_time_amount()
 
 
 func _effects_for_saving() -> Dictionary:
@@ -633,6 +758,8 @@ func _effects_for_saving() -> Dictionary:
         "reverb_color": _engine.reverb_color,
         "delay_division": _engine.delay.division,
         "delay_feedback": _engine.delay.feedback,
+        "delay_sync": _engine.delay.synced,
+        "delay_ms": _engine.delay.milliseconds,
     }
 
 
@@ -714,6 +841,8 @@ func _style_button(button: Button, off_color: Color, on_color: Color, on_text: C
         var box := StyleBoxFlat.new()
         box.bg_color = styles[style_name]
         box.set_corner_radius_all(6)
+        box.content_margin_left = 10
+        box.content_margin_right = 10
         button.add_theme_stylebox_override(style_name, box)
     button.add_theme_color_override("font_pressed_color", on_text)
     button.add_theme_color_override("font_hover_pressed_color", on_text)
@@ -724,7 +853,32 @@ func _style_button(button: Button, off_color: Color, on_color: Color, on_text: C
 # --- Selecting and shaping sounds -------------------------------------------
 
 
+## The pad (drum id or ACCENT_ID) a physical key plays, or "".
+func _pad_for_key(physical_key: Key) -> String:
+    if physical_key == ACCENT_KEY:
+        return ACCENT_ID
+    for instrument in INSTRUMENTS:
+        if instrument["key"] == physical_key:
+            return instrument["id"]
+    return ""
+
+
+## Mutes (or with `solo`, solos) a drum; doing it again undoes it.
+func _toggle_mute_or_solo(instrument_id: String, solo: bool) -> void:
+    var group: Dictionary = _engine.soloed if solo else _engine.muted
+    if not group.erase(instrument_id):
+        group[instrument_id] = true
+    var word := "Solo" if solo else "Mute"
+    _oled.show_parameter("%s · %s" % [_pad_name(instrument_id), word], "On" if group.has(instrument_id) else "Off", 1.0 if group.has(instrument_id) else 0.0)
+    _refresh_instrument_labels()
+
+
 func _on_instrument_clicked(instrument_id: String) -> void:
+    # Cmd-click mutes and Ctrl-click solos, like the keys.
+    if Input.is_key_pressed(KEY_META) or Input.is_key_pressed(KEY_CTRL):
+        _toggle_mute_or_solo(instrument_id, Input.is_key_pressed(KEY_CTRL))
+        _instrument_buttons[_selected_instrument].button_pressed = true
+        return
     _engine.play_now(instrument_id)
     _pop(_instrument_buttons[instrument_id], 1.4)
     _select_instrument(instrument_id)
@@ -841,10 +995,7 @@ func _on_step_clicked(step: int) -> void:
 ## while recording, a hit is written (Option in step input stays on the step).
 ## Returns false if the key isn't a pad key.
 func _play_pad_key(physical_key: Key, shift_held: bool, option_held: bool) -> bool:
-    var pad_id := ACCENT_ID if physical_key == ACCENT_KEY else ""
-    for instrument in INSTRUMENTS:
-        if instrument["key"] == physical_key:
-            pad_id = instrument["id"]
+    var pad_id := _pad_for_key(physical_key)
     if pad_id.is_empty():
         return false
 
@@ -928,12 +1079,31 @@ func _clear_all() -> void:
 
 
 func _is_locking() -> bool:
-    return _held_step >= 0 and _selected_instrument != ACCENT_ID
+    return not _lock_steps.is_empty() and _selected_instrument != ACCENT_ID
 
 
-## True if the held step locks `lock_id` for the selected drum.
+## True if any selected step locks `lock_id` for the selected drum.
 func _is_locked(lock_id: String) -> bool:
-    return _is_locking() and _locks[_selected_instrument].get(_held_step, {}).has(lock_id)
+    if not _is_locking():
+        return false
+    for step in _lock_steps:
+        if _locks[_selected_instrument].get(step, {}).has(lock_id):
+            return true
+    return false
+
+
+## The value to show for `lock_id` across the selected steps: the shared
+## value, or null when the steps hold different values ("mixed").
+func _lock_value(lock_id: String, base_value: float) -> Variant:
+    if not _is_locking():
+        return base_value
+    var shown: Variant = null
+    for step in _lock_steps:
+        var value: float = _locks[_selected_instrument].get(step, {}).get(lock_id, base_value)
+        if shown != null and not is_equal_approx(shown, value):
+            return null
+        shown = value
+    return shown
 
 
 ## The drum's settings with a step's sound locks on top (step -1: no locks).
@@ -952,19 +1122,20 @@ func _has_sound_locks(instrument_id: String, step: int) -> bool:
     return false
 
 
-## Locks a value to the held step. Locking an empty step puts a hit there,
-## since a lock only plays with a hit.
+## Locks a value to every selected step. Locking an empty step puts a hit
+## there, since a lock only plays with a hit.
 func _set_lock(lock_id: String, value: float) -> void:
     var row: Array = _pattern[_selected_instrument]
-    if row[_held_step] != Step.HIT:
-        row[_held_step] = Step.HIT
-        _refresh_instrument_labels()
-    var step_locks: Dictionary = _locks[_selected_instrument].get_or_add(_held_step, {})
-    step_locks[lock_id] = value
+    for step in _lock_steps:
+        if row[step] != Step.HIT:
+            row[step] = Step.HIT
+        var step_locks: Dictionary = _locks[_selected_instrument].get_or_add(step, {})
+        step_locks[lock_id] = value
+        if not SEND_LOCK_IDS.values().has(lock_id):
+            _rebuild_sound_in_background(_selected_instrument, step)
     _lock_edited = true
-    if not SEND_LOCK_IDS.values().has(lock_id):
-        _rebuild_sound_in_background(_selected_instrument, _held_step)
     _refresh_steps()
+    _refresh_instrument_labels()
 
 
 func _clear_step_locks(instrument_id: String, step: int) -> void:
@@ -972,56 +1143,61 @@ func _clear_step_locks(instrument_id: String, step: int) -> void:
         _engine.set_step_sound(instrument_id, step, PackedFloat32Array())
 
 
+## Option-click adds a step to the selection or takes it out; a plain click
+## (or a step key) holds just that step until it's let go.
 func _on_step_button_down(step: int) -> void:
     if Input.is_key_pressed(KEY_ALT):
-        # Option-click latches a step for locking; Option-click it again to let go.
-        var was_latched := _held_latched and _held_step == step
-        _let_go_of_step()
-        if not was_latched:
-            _hold_step(step)
-            _held_latched = true
+        if not _held_latched:
+            _lock_steps.clear()
+        _held_latched = true
+        if _lock_steps.has(step):
+            _lock_steps.erase(step)
+        else:
+            _lock_steps.append(step)
+        if _lock_steps.is_empty():
+            _let_go_of_step()
+        else:
+            _on_lock_selection_changed()
         return
     _hold_step(step)
 
 
 func _on_step_button_up(step: int) -> void:
     if _held_latched:
-        _refresh_steps()  # Undo the button's own toggle; the latch stays.
+        _refresh_steps()  # Undo the button's own toggle; the selection stays.
         return
     _release_step(step)
 
 
 func _hold_step(step: int) -> void:
-    if _held_latched:
-        _let_go_of_step()
-    _held_step = step
+    _held_latched = false
+    _lock_steps.assign([step])
     _lock_edited = false
+    _on_lock_selection_changed()
+
+
+func _on_lock_selection_changed() -> void:
+    _oled.lock_text = _lock_label().to_upper() if _is_locking() else ""
     if _selected_instrument != ACCENT_ID:
-        _oled.show_message("Holding step %d: turn knobs to lock them to this step." % (step + 1))
         _build_knobs()
     _refresh_steps()
 
 
 ## Letting go of a held step toggles it, unless knobs were locked meanwhile.
 func _release_step(step: int) -> void:
-    if _held_step != step or _held_latched:
+    if _held_latched or _lock_steps.size() != 1 or _lock_steps[0] != step:
         return
-    var toggle := not _lock_edited
-    _held_step = -1
-    if toggle:
+    _lock_steps.clear()
+    if not _lock_edited:
         _on_step_clicked(step)
-    else:
-        _refresh_steps()
-    if _selected_instrument != ACCENT_ID:
-        _build_knobs()
+    _on_lock_selection_changed()
 
 
-## Ends a latched hold without toggling the step.
+## Clears the Option-click selection without toggling any step.
 func _let_go_of_step() -> void:
-    _held_step = -1
+    _lock_steps.clear()
     _held_latched = false
-    _build_knobs()
-    _refresh_steps()
+    _on_lock_selection_changed()
 
 
 # --- Playback ----------------------------------------------------------------
@@ -1033,7 +1209,7 @@ func _toggle_playback() -> void:
         _record_button.button_pressed = false
     else:
         _engine.start()
-    _play_button.text = "Stop  Space" if _engine.is_playing else "Start  Space"
+    _play_button.text = "Stop" if _engine.is_playing else "Start"
     _pop(_play_button, 1.2)
 
 
@@ -1088,17 +1264,27 @@ func _refresh_steps() -> void:
         _step_cursors[step].self_modulate.a = 1.0 if _step_input_enabled and step == _cursor_step else 0.0
         var has_locks: bool = _selected_instrument != ACCENT_ID and _locks[_selected_instrument].has(step)
         _lock_marks[step].visible = has_locks
-        if step == _held_step:
-            button.modulate = Color(1.3, 1.3, 1.3)
+        if _lock_steps.has(step):
+            button.modulate = Color(1.35, 1.35, 1.35)
 
 
 ## Shows each drum's key, plus a dot when it has at least one hit.
+## Shows a dot when the pad has hits, and M or S when it's muted or soloed.
+## Drums that won't sound from the pattern are dimmed.
 func _refresh_instrument_labels() -> void:
     for instrument in INSTRUMENTS:
-        var has_hits: bool = _pattern[instrument["id"]].has(Step.HIT)
-        var key_name := OS.get_keycode_string(instrument["key"])
-        _instrument_buttons[instrument["id"]].text = "%s  %s%s" % [instrument["name"], key_name, "  ●" if has_hits else ""]
-    _instrument_buttons[ACCENT_ID].text = "Accent  %s%s" % [OS.get_keycode_string(ACCENT_KEY), "  ●" if _accents.has(Step.HIT) else ""]
+        var instrument_id: String = instrument["id"]
+        var tags := ""
+        if _pattern[instrument_id].has(Step.HIT):
+            tags += " ●"
+        if _engine.soloed.has(instrument_id):
+            tags += " S"
+        elif _engine.muted.has(instrument_id):
+            tags += " M"
+        var button: Button = _instrument_buttons[instrument_id]
+        button.text = instrument["name"] + tags
+        button.modulate.a = 1.0 if _engine.is_audible(instrument_id) else 0.4
+    _instrument_buttons[ACCENT_ID].text = "Accent" + (" ●" if _accents.has(Step.HIT) else "")
 
 
 func _set_status(message: String) -> void:
@@ -1254,8 +1440,9 @@ func _load_selected_pattern() -> void:
         _set_status("Could not read \"%s\"." % pattern_name)
         return
 
-    _held_step = -1
+    _lock_steps.clear()
     _held_latched = false
+    _oled.lock_text = ""
     _engine.clear_step_sounds()
     for instrument in INSTRUMENTS:
         var instrument_id: String = instrument["id"]

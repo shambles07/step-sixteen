@@ -1,0 +1,3 @@
+kind: Changed
+body: Scrolling and Up/Down over a knob use the value box steps (Cmd 5, Shift 10); fine dragging moved to Option
+time: 2026-12-17T17:05:10.92087-06:00

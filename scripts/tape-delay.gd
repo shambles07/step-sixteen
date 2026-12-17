@@ -30,6 +30,8 @@ const DIVISIONS := [
     {"name": "1/2 D", "beats": 3.0},
 ]
 const DEFAULT_DIVISION := 12  # 1/8 D, a classic.
+const MIN_MS := 1
+const MAX_MS := 2000
 const MAX_FEEDBACK := 1.1
 ## Longest echo is a dotted half at 60 BPM: 3 seconds. Keep a little spare.
 const MAX_SECONDS := 4.0
@@ -38,7 +40,11 @@ const GLIDE_SECONDS := 0.12
 ## Where the "tape" starts to roll off the highs on every repeat.
 const TONE_HZ := 3800.0
 
+## Sync mode follows the tempo using `division`; ms mode uses `milliseconds`.
+var synced := true
 var division := DEFAULT_DIVISION
+## Free time in ms mode, MIN_MS .. MAX_MS.
+var milliseconds := 375.0
 ## 0 .. 1.1 (110%).
 var feedback := 0.4
 
@@ -59,6 +65,8 @@ func _init(mix_rate: float) -> void:
 
 ## The echo length in seconds at this tempo.
 func seconds(tempo: float) -> float:
+    if not synced:
+        return milliseconds / 1000.0
     return DIVISIONS[division]["beats"] * 60.0 / tempo
 
 

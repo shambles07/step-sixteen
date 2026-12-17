@@ -6,11 +6,11 @@ extends VBoxContainer
 ## - or any other range (for example -100..+100 for a bipolar knob, or 0-110%),
 ## - or a list of named detents (`labels`), such as note lengths.
 ##
-## On the dial: drag up or down (hold Shift for fine control), scroll with a
-## mouse wheel or two fingers on a trackpad (1 unit per notch), or double-click
-## to reset.
-## In the value box: type a value and press Enter, or use the arrow keys:
-## Up/Down = 1, Cmd+Up/Down = 5, Shift+Up/Down = 10. Escape leaves the box.
+## On the dial: drag up or down (hold Option for fine control), or double-click
+## to reset. Scrolling (mouse wheel or two fingers on a trackpad) and the Up /
+## Down keys while hovering move 1 unit, 5 with Cmd held, 10 with Shift held.
+## In the value box: type a value and press Enter, or use the same arrow keys.
+## Escape leaves the box.
 
 signal value_changed(value: float)
 
@@ -52,6 +52,13 @@ const LOCKED_COLOR := Color("5cc8ff")
         _dial.queue_redraw()
 ## Drawn in blue when this value is a parameter lock for one step.
 var locked := false
+## Shown when several steps are selected for locking and their values differ:
+## the knob can't be turned until fewer steps are selected.
+var mixed := false:
+    set(is_mixed):
+        mixed = is_mixed
+        dead = is_mixed
+        modulate.a = 0.55 if is_mixed else modulate.a
 ## Diameter of the dial in pixels.
 @export var dial_size := 68.0:
     set(new_size):
@@ -78,6 +85,7 @@ var _value_box := LineEdit.new()
 var _drawn_value := 0.5
 ## Trackpad scrolling arrives in small fractions; this collects them into notches.
 var _scroll_remainder := 0.0
+var _hovered := false
 ## Dragging a detent knob collects movement until it reaches the next detent.
 var _drag_value := 0.0
 
@@ -90,6 +98,8 @@ func _init() -> void:
     _dial.mouse_default_cursor_shape = Control.CURSOR_VSIZE
     _dial.draw.connect(_draw_dial)
     _dial.gui_input.connect(_on_dial_input)
+    mouse_entered.connect(func() -> void: _hovered = true)
+    mouse_exited.connect(func() -> void: _hovered = false)
     add_child(_dial)
 
     _name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -132,6 +142,8 @@ func set_value_no_signal(new_value: float) -> void:
 
 ## The value as the player sees it, such as "64%", "+20" or "1/8 D".
 func value_text() -> String:
+    if mixed:
+        return "mixed"
     if dead:
         return "—"
     var units := _units()
@@ -178,9 +190,9 @@ func _on_dial_input(event: InputEvent) -> void:
         elif button.button_index == MOUSE_BUTTON_LEFT:
             _drag_value = value
         elif button.button_index == MOUSE_BUTTON_WHEEL_UP:
-            _step_units(1)
+            _step_units(_modifier_step(button))
         elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-            _step_units(-1)
+            _step_units(-_modifier_step(button))
         _dial.accept_event()
     # Mac trackpads and Magic Mice send two-finger scrolling as a pan gesture,
     # not as wheel clicks. Positive delta.y matches the wheel scrolling down.
@@ -190,14 +202,36 @@ func _on_dial_input(event: InputEvent) -> void:
         var notches := int(_scroll_remainder)
         if notches != 0:
             _scroll_remainder -= notches
-            _step_units(notches)
+            _step_units(notches * _modifier_step(pan))
         _dial.accept_event()
     var motion := event as InputEventMouseMotion
     if motion and motion.button_mask & MOUSE_BUTTON_MASK_LEFT:
-        var sensitivity := 0.2 if motion.shift_pressed else 1.0
+        var sensitivity := 0.2 if motion.alt_pressed else 1.0
         _drag_value = clampf(_drag_value - motion.relative.y / DRAG_PIXELS_FOR_FULL_TURN * sensitivity, 0.0, 1.0)
         value = _drag_value
         _dial.accept_event()
+
+
+## 1 unit, 5 with Cmd, 10 with Shift: the same everywhere on the knob.
+func _modifier_step(event: InputEventWithModifiers) -> int:
+    if event.shift_pressed:
+        return 10
+    if event.meta_pressed:
+        return 5
+    return 1
+
+
+## Up / Down while the mouse is over the knob (and not typing anywhere).
+func _input(event: InputEvent) -> void:
+    var key := event as InputEventKey
+    if not _hovered or dead or key == null or not key.pressed:
+        return
+    if key.keycode != KEY_UP and key.keycode != KEY_DOWN:
+        return
+    if get_viewport().gui_get_focus_owner() is LineEdit:
+        return
+    _step_units(_modifier_step(key) * (1 if key.keycode == KEY_UP else -1))
+    get_viewport().set_input_as_handled()
 
 
 func _on_value_box_input(event: InputEvent) -> void:
@@ -205,11 +239,7 @@ func _on_value_box_input(event: InputEvent) -> void:
     if key == null or not key.pressed:
         return
     if key.keycode == KEY_UP or key.keycode == KEY_DOWN:
-        var amount := 1
-        if key.shift_pressed:
-            amount = 10
-        elif key.meta_pressed:
-            amount = 5
+        var amount := _modifier_step(key)
         _step_units(amount if key.keycode == KEY_UP else -amount)
         _value_box.text = value_text()
         _value_box.caret_column = _value_box.text.length()

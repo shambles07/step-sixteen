@@ -29,6 +29,9 @@ var reverb_color := 0.0
 ## Delay time as 0..1 across the Time knob's range, and feedback 0..1.1.
 var delay_time := 0.5
 var delay_feedback := 0.4
+## While steps are selected for parameter locks, a banner such as
+## "LOCK STEP 5" stays on screen, so it's clear knobs will lock. "" hides it.
+var lock_text := ""
 
 var _page := Page.HOME
 var _title := ""
@@ -90,6 +93,22 @@ func _draw() -> void:
         _draw_parameter(screen, _blend)
     elif _page == Page.MESSAGE:
         _draw_message(screen, _blend)
+    if lock_text != "":
+        _draw_lock_banner(screen)
+
+
+## A filled "pill" in the top-right corner with dark text, like an inverted
+## OLED label. It pulses gently so it reads as a mode, not a value.
+func _draw_lock_banner(screen: Rect2) -> void:
+    var font := get_theme_default_font()
+    var text_size := font.get_string_size(lock_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+    var pill := Rect2(Vector2(screen.end.x - text_size.x - 14, screen.position.y - 2), Vector2(text_size.x + 14, 18))
+    var glow := 0.75 + 0.25 * sin(_time * 5.0)
+    var style := StyleBoxFlat.new()
+    style.bg_color = Color(INK, glow)
+    style.set_corner_radius_all(9)
+    draw_style_box(style, pill)
+    draw_string(font, pill.position + Vector2(7, 13), lock_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, BACKGROUND)
 
 
 func _draw_home(screen: Rect2, alpha: float) -> void:
@@ -99,7 +118,7 @@ func _draw_home(screen: Rect2, alpha: float) -> void:
     var top := screen.position
     var pattern_name: String = home["pattern"] if home["pattern"] != "" else "untitled"
     draw_string(font, top + Vector2(0, 16), pattern_name.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, screen.size.x * 0.6, 15, _ink(INK, alpha))
-    var tempo_text := "%d BPM" % roundi(home["tempo"])
+    var tempo_text := "%d BPM" % roundi(home["tempo"]) if lock_text == "" else ""
     draw_string(font, top + Vector2(0, 16), tempo_text, HORIZONTAL_ALIGNMENT_RIGHT, screen.size.x, 15, _ink(INK, alpha))
     var state := "REC" if home["recording"] else ("PLAY" if home["playing"] else "STOP")
     var state_color := ACCENT_INK if home["recording"] else INK
@@ -126,7 +145,9 @@ func _draw_parameter(screen: Rect2, alpha: float) -> void:
     var text_width := screen.size.x * 0.42
     draw_string(font, top + Vector2(0, 16), _title.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, text_width, 13, _ink(DIM_INK, alpha))
     draw_string(font, top + Vector2(0, 50), _value_text, HORIZONTAL_ALIGNMENT_LEFT, text_width, 28, _ink(INK, alpha))
-    var picture := Rect2(top + Vector2(text_width + 10, 0), Vector2(screen.size.x - text_width - 10, screen.size.y))
+    # Leave room for the lock banner at the top while locking.
+    var banner_room := 18.0 if lock_text != "" else 0.0
+    var picture := Rect2(top + Vector2(text_width + 10, banner_room), Vector2(screen.size.x - text_width - 10, screen.size.y - banner_room))
     if _detail != "":
         draw_string(font, picture.position + Vector2(0, 50), _detail, HORIZONTAL_ALIGNMENT_LEFT, picture.size.x, 24, _ink(INK, alpha))
     elif _graphic == "decay":

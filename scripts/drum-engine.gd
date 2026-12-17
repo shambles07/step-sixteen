@@ -52,6 +52,10 @@ var sends := {}
 ## {parameter id -> value}}. The engine reads "send_reverb" and "send_delay"
 ## from here; locked sound knobs arrive as ready-made sounds (set_step_sound).
 var locks := {}
+## Live mutes and solos: instrument id -> true. While anything is soloed,
+## only soloed drums play from the pattern. Taps you play always sound.
+var muted := {}
+var soloed := {}
 var delay: TapeDelay
 ## 0..1: how long the reverb rings (its room size).
 var reverb_decay := 0.5:
@@ -182,6 +186,12 @@ func stop() -> void:
     _heard_marker = []
 
 
+func is_audible(instrument_id: String) -> bool:
+    if not soloed.is_empty():
+        return soloed.has(instrument_id)
+    return not muted.has(instrument_id)
+
+
 ## Plays a sound as soon as possible (keyboard taps and previews).
 func play_now(instrument_id: String) -> void:
     _start_voice(instrument_id, _frames_written)
@@ -268,7 +278,7 @@ func _schedule_step(step: int, frame: int) -> void:
     var gain := 1.0 + accent_amount if _accents[step] == Step.HIT else 1.0
     for instrument_id: String in _pattern:
         var state: int = _pattern[instrument_id][step]
-        if state == Step.HIT:
+        if state == Step.HIT and is_audible(instrument_id):
             if _skip_once.get(instrument_id, -1) == step:
                 _skip_once.erase(instrument_id)
             else:
