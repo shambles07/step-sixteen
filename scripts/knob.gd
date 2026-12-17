@@ -25,6 +25,7 @@ const ARC_COLOR := Color("e8892a")
 const POINTER_COLOR := Color("ece3cf")
 const LABEL_COLOR := Color("b3a99b")
 const DETENT_COLOR := Color("6b625a")
+const LOCKED_COLOR := Color("5cc8ff")
 
 @export var label := "Knob":
     set(new_label):
@@ -49,6 +50,8 @@ const DETENT_COLOR := Color("6b625a")
         modulate.a = 0.3 if dead else 1.0
         _show_value()
         _dial.queue_redraw()
+## Drawn in blue when this value is a parameter lock for one step.
+var locked := false
 ## Diameter of the dial in pixels.
 @export var dial_size := 68.0:
     set(new_size):
@@ -246,7 +249,8 @@ func _draw_dial() -> void:
             var direction := Vector2.from_angle(angle)
             _dial.draw_line(center + direction * (radius + 2.0), center + direction * (radius + 6.0), DETENT_COLOR, 2.0, true)
     if not dead:
-        _dial.draw_arc(center, radius, minf(arc_from, value_angle), maxf(arc_from, value_angle), 64, ARC_COLOR, line_width, true)
+        var arc_color := LOCKED_COLOR if locked else ARC_COLOR
+        _dial.draw_arc(center, radius, minf(arc_from, value_angle), maxf(arc_from, value_angle), 64, arc_color, line_width, true)
     _dial.draw_circle(center, radius - line_width - 3.0, KNOB_COLOR)
     if dead:
         return

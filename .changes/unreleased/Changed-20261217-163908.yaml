@@ -1,0 +1,3 @@
+kind: Changed
+body: Pattern files are now version 5 and include parameter locks; older files still load
+time: 2026-12-17T16:39:08.950557-06:00

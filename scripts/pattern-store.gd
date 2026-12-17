@@ -3,9 +3,9 @@ extends RefCounted
 ## folder ("user://"). On macOS that is
 ## ~/Library/Application Support/Godot/app_userdata/Step Sixteen/patterns.
 ##
-## File format (version 4):
+## File format (version 5):
 ## {
-##     "version": 4,
+##     "version": 5,
 ##     "tempo": 120,
 ##     "master": 0.6,
 ##     "swing": 0.5,                                # 0.2 .. 0.8, 0.5 = straight
@@ -19,14 +19,17 @@ extends RefCounted
 ##         "reverb_color": 0.0,       # -1 (dark) .. 1 (bright)
 ##         "delay_division": 12,      # index into TapeDelay.DIVISIONS
 ##         "delay_feedback": 0.4      # 0 .. 1.1
-##     }
+##     },
+##     "locks": { "kick": { "4": { "tune": 0.7, "send_delay": 0.5 } }, ... }
+##                # parameter locks: step (0-15) -> knob id or send -> 0 .. 1
 ## }
 ## Older files still load; anything they lack uses the defaults.
 
 const TapeDelay := preload("res://scripts/tape-delay.gd")
 
 const PATTERN_DIR := "user://patterns"
-const FORMAT_VERSION := 4
+const FORMAT_VERSION := 5
+const SEND_LOCK_IDS := ["send_reverb", "send_delay"]
 const HIGHEST_STEP_VALUE := 3
 const HIGHEST_FX_VALUE := 2  # DrumSynth.Fx: 0 off, 1 ring mod, 2 FM
 
@@ -73,7 +76,7 @@ static func save_pattern(pattern_name: String, data: Dictionary) -> Error:
 ## Reads a pattern from disk and keeps only values that make sense, so a
 ## hand-edited or damaged file can't break the app. Returns {"tempo",
 ## "master", "swing", "accent_amount", "accents", "steps", "sounds", "sends",
-## "effects"},
+## "effects", "locks"},
 ## or {} if the file can't be read.
 ## `parameters` maps instrument id -> list of knob ids it accepts.
 static func load_pattern(pattern_name: String, parameters: Dictionary, step_count: int) -> Dictionary:
@@ -115,6 +118,27 @@ static func load_pattern(pattern_name: String, parameters: Dictionary, step_coun
             "delay": clampf(_number_or(pad_sends.get("delay"), 0.0), 0.0, 1.0),
         }
 
+    var locks := {}
+    var saved_locks: Variant = data.get("locks")
+    for instrument_id: String in parameters:
+        locks[instrument_id] = {}
+        var pad_locks: Variant = saved_locks.get(instrument_id) if saved_locks is Dictionary else null
+        if not pad_locks is Dictionary:
+            continue
+        for step_key: Variant in pad_locks:
+            var step := int(step_key) if String(step_key).is_valid_int() else -1
+            var step_locks: Variant = pad_locks[step_key]
+            if step < 0 or step >= step_count or not step_locks is Dictionary:
+                continue
+            var kept := {}
+            for lock_id: Variant in step_locks:
+                var allowed: bool = parameters[instrument_id].has(lock_id) or SEND_LOCK_IDS.has(lock_id)
+                var lock_value: Variant = step_locks[lock_id]
+                if allowed and (lock_value is float or lock_value is int):
+                    kept[String(lock_id)] = clampf(lock_value, 0.0, 1.0)
+            if not kept.is_empty():
+                locks[instrument_id][step] = kept
+
     var saved_effects: Variant = data.get("effects")
     if not saved_effects is Dictionary:
         saved_effects = {}
@@ -144,6 +168,7 @@ static func load_pattern(pattern_name: String, parameters: Dictionary, step_coun
         "sounds": sounds,
         "sends": sends,
         "effects": effects,
+        "locks": locks,
     }
 
 

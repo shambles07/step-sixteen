@@ -16,6 +16,7 @@ Step Sixteen is an original design inspired by classic step-sequencer drum machi
   - The reverb has Decay and a bipolar Color control: below zero it gets darker, above zero brighter.
   - The tape-style delay has 18 tempo-synced Time settings, from 1/64 triplets to dotted halves, including triplet and dotted values. Each repeat comes back darker, and changing the time glides smoothly.
   - Feedback goes up to 110% for runaway echoes. A soft clipper and a limiter on the master keep it at a safe level.
+- **Parameter locks:** hold a step's key (or Option-click the step to latch it) and turn any drum knob or send. That value then plays on that step only. Locked steps show a blue mark, and locked knobs a blue ring. Let go of the key without turning anything and the step just toggles, as usual. Turning a step off clears its locks.
 - **Accent row:** hits on accented steps play louder, by the Amount you set.
 - **Swing** from 20% (pushed) to 80% (heavy shuffle). 50% is straight.
 - **Choke:** the closed hat cuts off the open hat.
@@ -45,6 +46,8 @@ Press **?** (Shift + /) in the app to see this list.
 | Left / Right | Move the cursor (step input) |
 | Option + pad key | Add a hit without moving the cursor (step input) |
 | [ and ] | Previous / next knob page |
+| Hold step key + turn knob | Lock that knob's value to the step |
+| Option + click step | Latch a step for locking (Option-click again or Esc to let go) |
 | ? / Esc | Show / close the shortcut list |
 
 Knobs:

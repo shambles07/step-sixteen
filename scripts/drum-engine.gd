@@ -48,6 +48,10 @@ var is_playing := false
 var mix_rate := 44100.0
 ## instrument id -> {"reverb": 0..1, "delay": 0..1}. Shared with the sequencer.
 var sends := {}
+## Parameter locks, shared with the sequencer: instrument id -> {step ->
+## {parameter id -> value}}. The engine reads "send_reverb" and "send_delay"
+## from here; locked sound knobs arrive as ready-made sounds (set_step_sound).
+var locks := {}
 var delay: TapeDelay
 ## 0..1: how long the reverb rings (its room size).
 var reverb_decay := 0.5:
@@ -66,6 +70,8 @@ var _pattern: Dictionary
 var _accents: Array
 var _step_count: int
 var _sounds := {}
+## instrument id -> {step -> samples}: sounds rendered with that step's locks.
+var _step_sounds := {}
 var _click_accent: PackedFloat32Array
 var _click_normal: PackedFloat32Array
 var _playback: AudioStreamGeneratorPlayback
@@ -143,6 +149,21 @@ func _set_up_buses() -> void:
 
 func set_sound(instrument_id: String, samples: PackedFloat32Array) -> void:
     _sounds[instrument_id] = samples
+
+
+## Forgets every per-step sound (before loading a pattern).
+func clear_step_sounds() -> void:
+    _step_sounds.clear()
+
+
+## The sound to play on `step` instead of the normal one (for locked knobs).
+## Pass an empty array to go back to the normal sound.
+func set_step_sound(instrument_id: String, step: int, samples: PackedFloat32Array) -> void:
+    var by_step: Dictionary = _step_sounds.get_or_add(instrument_id, {})
+    if samples.is_empty():
+        by_step.erase(step)
+    else:
+        by_step[step] = samples
 
 
 func start() -> void:
@@ -251,7 +272,7 @@ func _schedule_step(step: int, frame: int) -> void:
             if _skip_once.get(instrument_id, -1) == step:
                 _skip_once.erase(instrument_id)
             else:
-                _start_voice(instrument_id, frame, gain)
+                _start_voice(instrument_id, frame, gain, step)
         elif state == Step.REST:
             _stop_voices(instrument_id, frame)
     if metronome_enabled and step % 4 == 0:
@@ -260,19 +281,23 @@ func _schedule_step(step: int, frame: int) -> void:
     _step_markers.append([frame, step])
 
 
-func _start_voice(instrument_id: String, frame: int, gain: float = 1.0) -> void:
+## `step` is the pattern step being played (-1 for live taps), so its
+## parameter locks apply.
+func _start_voice(instrument_id: String, frame: int, gain: float = 1.0, step: int = -1) -> void:
     _stop_voices(instrument_id, frame)
     for choked: String in CHOKES.get(instrument_id, []):
         _stop_voices(choked, frame)
     var pad_sends: Dictionary = sends.get(instrument_id, {})
+    var step_locks: Dictionary = locks.get(instrument_id, {}).get(step, {})
+    var step_sounds: Dictionary = _step_sounds.get(instrument_id, {})
     _voices.append({
         "instrument": instrument_id,
-        "samples": _sounds[instrument_id],
+        "samples": step_sounds.get(step, _sounds[instrument_id]),
         "start": frame,
         "stop": -1,
         "gain": gain,
-        "reverb": pad_sends.get("reverb", 0.0),
-        "delay": pad_sends.get("delay", 0.0),
+        "reverb": step_locks.get("send_reverb", pad_sends.get("reverb", 0.0)),
+        "delay": step_locks.get("send_delay", pad_sends.get("delay", 0.0)),
     })
 
 

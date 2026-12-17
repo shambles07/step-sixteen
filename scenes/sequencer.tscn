@@ -250,7 +250,7 @@ theme_override_constants/separation = 4
 [node name="PageHint" type="Label" parent="Margin/Layout/PageRow"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.7, 0.66, 0.6, 1)
-text = "[ and ] flip pages. Drag or scroll a knob, double-click to reset, or click its value to type."
+text = "[ and ] flip pages. Hold a step key (or Option-click a step) and turn knobs to lock them to that step."
 
 [node name="SoundRow" type="HBoxContainer" parent="Margin/Layout"]
 layout_mode = 2
