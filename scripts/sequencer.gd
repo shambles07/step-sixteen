@@ -41,6 +41,9 @@ const DEFAULT_ACCENT_AMOUNT := 0.5
 enum Page { SOUND, FX, SENDS }
 const PAGE_NAMES := ["Sound", "FX", "Sends"]
 ## Lock ids for the two sends (sound knobs lock under their own ids).
+const SOUND_CACHE_SIZE := 256
+const BANK_NAMES := ["A", "B", "C", "D"]
+const PATTERN_KEY := KEY_P
 const SEND_LOCK_IDS := {"reverb": "send_reverb", "delay": "send_delay"}
 ## Every knob slot is this wide, so slots line up on every pad and page.
 const SLOT_WIDTH := 104.0
@@ -118,6 +121,8 @@ const SHORTCUTS := [
     ["Hold step key + knob", "Lock that knob's value to the step"],
     ["Option + click steps", "Select steps to lock together (Esc clears)"],
     ["[ and ]", "Previous / next knob page"],
+    ["P", "Pattern mode: steps pick patterns, Shift + 1-4 picks a bank"],
+    ["Cmd + C / Cmd + V", "Copy / paste a pattern (in pattern mode)"],
     ["?", "Show or hide this list"],
     ["Esc", "Close this list"],
 ]
@@ -177,6 +182,26 @@ var _held_latched := false
 ## step doesn't also toggle it.
 var _lock_edited := false
 var _lock_marks: Array[ColorRect] = []
+## Every pattern slot (banks A-D, 16 each); {} is empty. The slot being
+## edited is kept up to date only when leaving it or saving.
+var _bank_slots: Array[Dictionary] = []
+var _current_slot := 0
+## A pattern picked during playback, waiting for the bar line (-1: none).
+var _queued_slot := -1
+var _view_bank := 0
+var _pattern_mode := false
+var _clipboard := {}
+var _song: Array[Dictionary] = []
+var _song_mode := false
+var _song_row := 0
+var _song_repeats_left := 0
+var _song_overlay: ColorRect
+var _song_rows_box: VBoxContainer
+var _pattern_mode_button: Button
+var _copy_button: Button
+var _paste_button: Button
+var _song_mode_button: Button
+var _step_label: Label
 var _page_key_left: Label
 var _page_key_right: Label
 ## Which page of knobs is showing (Sound, FX or Sends).
@@ -199,6 +224,10 @@ var _playhead_step := -1
 var _is_recording := false
 var _step_input_enabled := false
 var _cursor_step := 0
+## Rendered sounds by settings (see _cache_key), and the settings each sound
+## slot ("kick" or "kick:4") wants right now.
+var _sound_cache := {}
+var _wanted_sounds := {}
 ## instrument id -> WorkerThreadPool task id, for sounds being rebuilt now.
 var _builds_running := {}
 ## Instruments whose knobs moved again while their rebuild was running.
@@ -231,6 +260,11 @@ func _ready() -> void:
     _build_zoom_options()
     _build_page_tabs()
     _add_key_badges()
+    for slot in PatternStore.SLOT_COUNT:
+        _bank_slots.append({})
+    _engine.on_loop_start = _on_loop_start
+    _build_bank_controls()
+    _oled.home["slot"] = _slot_name(0)
     _build_shortcuts_panel()
     _connect_controls()
     _apply_effects(DEFAULT_EFFECTS)
@@ -272,13 +306,20 @@ func _input(event: InputEvent) -> void:
 
     # Keyboard shortcuts, but not while typing in a text box.
     var key := event as InputEventKey
-    if key and not key.pressed and not typing and key.physical_keycode in STEP_KEYS:
+    if key and not key.pressed and not typing and not _pattern_mode and key.physical_keycode in STEP_KEYS:
         _release_step(STEP_KEYS.find(key.physical_keycode))
         return
     if key == null or not key.pressed or key.echo or typing:
         return
     # Cmd + pad key mutes that drum, Ctrl + pad key solos it. Other Cmd/Ctrl
     # combinations are left alone (Cmd+Q and friends).
+    if key.meta_pressed and _pattern_mode and key.physical_keycode in [KEY_C, KEY_V]:
+        if key.physical_keycode == KEY_C:
+            _copy_pattern()
+        else:
+            _paste_pattern()
+        get_viewport().set_input_as_handled()
+        return
     if key.meta_pressed or key.ctrl_pressed:
         var pad := _pad_for_key(key.physical_keycode)
         if pad != "" and pad != ACCENT_ID:
@@ -288,7 +329,10 @@ func _input(event: InputEvent) -> void:
     var handled := true
     var pressed_key := key.physical_keycode
     var question_mark := pressed_key == KEY_SLASH and key.shift_pressed
-    if _shortcuts_overlay.visible:
+    if _song_overlay.visible:
+        if pressed_key == KEY_ESCAPE:
+            _song_overlay.visible = false
+    elif _shortcuts_overlay.visible:
         # While the list is open, keys only close it.
         if question_mark or pressed_key == KEY_ESCAPE:
             _shortcuts_overlay.visible = false
@@ -318,6 +362,15 @@ func _input(event: InputEvent) -> void:
         _move_cursor(-1)
     elif _step_input_enabled and pressed_key == KEY_RIGHT:
         _move_cursor(1)
+    elif pressed_key == PATTERN_KEY:
+        _set_pattern_mode(not _pattern_mode)
+    elif _pattern_mode and pressed_key in STEP_KEYS:
+        var index := STEP_KEYS.find(pressed_key)
+        if key.shift_pressed and index < BANK_NAMES.size():
+            _view_bank = index
+            _refresh_steps()
+        else:
+            _select_slot(_view_bank * 16 + index)
     elif pressed_key in STEP_KEYS:
         _hold_step(STEP_KEYS.find(pressed_key))
     else:
@@ -916,17 +969,25 @@ func _reset_selected_sound() -> void:
 ## audio stutter while a knob is dragged. So knob changes render on a worker
 ## thread, one build at a time per sound, and swap in when ready. `step` -1
 ## is the drum's normal sound; 0..15 is that step's locked version.
+##
+## Finished sounds are kept in a cache by their settings, so switching back to
+## a pattern (or a copy of one) swaps its sounds in instantly.
 func _rebuild_sound_in_background(instrument_id: String, step: int = -1) -> void:
     var build_key := instrument_id if step < 0 else "%s:%d" % [instrument_id, step]
+    var settings := _settings_for_step(instrument_id, step)
+    var cache_key := _cache_key(instrument_id, settings)
+    _wanted_sounds[build_key] = cache_key
+    if _sound_cache.has(cache_key):
+        _use_sound(instrument_id, step, _sound_cache[cache_key])
+        return
     if _builds_running.has(build_key):
         _builds_pending[build_key] = true
         return
-    var settings := _settings_for_step(instrument_id, step)
     var rate := _engine.mix_rate
     var owner_ref: WeakRef = weakref(self)
     var build := func() -> void:
         var samples := DrumSynth.build_sound(instrument_id, settings, rate)
-        _deliver_background_build.call_deferred(owner_ref, build_key, instrument_id, step, samples)
+        _deliver_background_build.call_deferred(owner_ref, build_key, cache_key, instrument_id, step, samples)
     _builds_running[build_key] = WorkerThreadPool.add_task(build)
 
 
@@ -939,11 +1000,11 @@ func _rebuild_locked_steps(instrument_id: String) -> void:
 
 ## Hands a finished sound back on the main thread, unless the sequencer was
 ## closed in the meantime (that's why it holds only a weak reference).
-static func _deliver_background_build(owner_ref: WeakRef, build_key: String, instrument_id: String, step: int,
-        samples: PackedFloat32Array) -> void:
+static func _deliver_background_build(owner_ref: WeakRef, build_key: String, cache_key: String,
+        instrument_id: String, step: int, samples: PackedFloat32Array) -> void:
     var sequencer: Variant = owner_ref.get_ref()
     if sequencer != null:
-        sequencer._finish_background_build(build_key, instrument_id, step, samples)
+        sequencer._finish_background_build(build_key, cache_key, instrument_id, step, samples)
 
 
 ## Lets any sound still rendering finish before the sequencer goes away.
@@ -952,21 +1013,50 @@ func _exit_tree() -> void:
         WorkerThreadPool.wait_for_task_completion(task_id)
 
 
-func _finish_background_build(build_key: String, instrument_id: String, step: int, samples: PackedFloat32Array) -> void:
+func _finish_background_build(build_key: String, cache_key: String, instrument_id: String, step: int,
+        samples: PackedFloat32Array) -> void:
     WorkerThreadPool.wait_for_task_completion(_builds_running[build_key])
     _builds_running.erase(build_key)
-    if step < 0:
-        _engine.set_sound(instrument_id, samples)
-    elif _has_sound_locks(instrument_id, step):  # Unless the locks were cleared meanwhile.
-        _engine.set_step_sound(instrument_id, step, samples)
+    _remember_sound(cache_key, samples)
+    # Only use it if nothing newer was asked for meanwhile (a knob moved, or
+    # a different pattern came in).
+    if _wanted_sounds.get(build_key) == cache_key:
+        _use_sound(instrument_id, step, samples)
     if _builds_pending.has(build_key):
         _builds_pending.erase(build_key)
         _rebuild_sound_in_background(instrument_id, step)
 
 
 func _rebuild_sound(instrument_id: String) -> void:
-    var samples := DrumSynth.build_sound(instrument_id, _sound_settings[instrument_id], _engine.mix_rate)
-    _engine.set_sound(instrument_id, samples)
+    var cache_key := _cache_key(instrument_id, _sound_settings[instrument_id])
+    _wanted_sounds[instrument_id] = cache_key
+    if not _sound_cache.has(cache_key):
+        _remember_sound(cache_key, DrumSynth.build_sound(instrument_id, _sound_settings[instrument_id], _engine.mix_rate))
+    _engine.set_sound(instrument_id, _sound_cache[cache_key])
+
+
+func _use_sound(instrument_id: String, step: int, samples: PackedFloat32Array) -> void:
+    if step < 0:
+        _engine.set_sound(instrument_id, samples)
+    elif _has_sound_locks(instrument_id, step):  # Unless the locks were cleared meanwhile.
+        _engine.set_step_sound(instrument_id, step, samples)
+
+
+func _cache_key(instrument_id: String, settings: Dictionary) -> String:
+    var keys := settings.keys()
+    keys.sort()
+    var parts := PackedStringArray([instrument_id])
+    for key: String in keys:
+        parts.append("%s=%.4f" % [key, settings[key]])
+    return ",".join(parts)
+
+
+## Keeps a rendered sound for reuse. A full cache is simply emptied, which
+## is rare (about 256 different sounds).
+func _remember_sound(cache_key: String, samples: PackedFloat32Array) -> void:
+    if _sound_cache.size() >= SOUND_CACHE_SIZE:
+        _sound_cache.clear()
+    _sound_cache[cache_key] = samples
 
 
 # --- Entering notes -----------------------------------------------------------
@@ -1146,6 +1236,9 @@ func _clear_step_locks(instrument_id: String, step: int) -> void:
 ## Option-click adds a step to the selection or takes it out; a plain click
 ## (or a step key) holds just that step until it's let go.
 func _on_step_button_down(step: int) -> void:
+    if _pattern_mode:
+        _select_slot(_view_bank * 16 + step)
+        return
     if Input.is_key_pressed(KEY_ALT):
         if not _held_latched:
             _lock_steps.clear()
@@ -1163,7 +1256,7 @@ func _on_step_button_down(step: int) -> void:
 
 
 func _on_step_button_up(step: int) -> void:
-    if _held_latched:
+    if _held_latched or _pattern_mode:
         _refresh_steps()  # Undo the button's own toggle; the selection stays.
         return
     _release_step(step)
@@ -1200,6 +1293,374 @@ func _let_go_of_step() -> void:
     _on_lock_selection_changed()
 
 
+# --- Pattern banks and song --------------------------------------------------
+#
+# 64 pattern slots: banks A-D with 16 patterns each. Each pattern keeps its
+# own kit (sounds, sends, effects) along with its steps, accents and locks.
+# The pattern being edited lives in _pattern, _sound_settings and friends;
+# the others wait in _bank_slots as snapshots. A pattern picked while playing
+# waits for the end of the loop, so the switch lands on the bar line.
+
+
+func _slot_name(slot: int) -> String:
+    return "%s%02d" % [BANK_NAMES[slot / 16], slot % 16 + 1]
+
+
+## A deep copy of the pattern being edited, ready to store or save.
+func _pattern_snapshot() -> Dictionary:
+    return {
+        "swing": _swing_slider.value,
+        "accent_amount": _engine.accent_amount,
+        "accents": _accents.duplicate(),
+        "steps": _pattern.duplicate(true),
+        "sounds": _sound_settings.duplicate(true),
+        "sends": _sends.duplicate(true),
+        "effects": _effects_for_saving(),
+        "locks": _locks.duplicate(true),
+    }
+
+
+## An empty pattern that keeps the current kit, so a fresh slot sounds the
+## same as the one you came from.
+func _empty_pattern_with_current_kit() -> Dictionary:
+    var data := _pattern_snapshot()
+    for instrument_id: String in data["steps"]:
+        data["steps"][instrument_id].fill(Step.OFF)
+        data["locks"][instrument_id] = {}
+    data["accents"].fill(Step.OFF)
+    return data
+
+
+func _slot_has_content(slot: int) -> bool:
+    var data: Dictionary = _pattern_snapshot() if slot == _current_slot else _bank_slots[slot]
+    if data.is_empty():
+        return false
+    for row: Array in data["steps"].values():
+        for state: int in row:
+            if state != Step.OFF:
+                return true
+    return false
+
+
+## Makes `slot` the pattern being edited and played. `render_now` renders
+## missing sounds right away (when stopped); during playback they render in
+## the background, and cached sounds swap in instantly either way.
+func _activate_slot(slot: int, render_now: bool) -> void:
+    _bank_slots[_current_slot] = _pattern_snapshot()
+    _current_slot = slot
+    var data: Dictionary = _bank_slots[slot]
+    _apply_pattern_data(data if not data.is_empty() else _empty_pattern_with_current_kit(), render_now)
+    _oled.home["slot"] = _slot_name(slot)
+
+
+## Puts pattern data (a snapshot or a loaded file) into the live pattern.
+func _apply_pattern_data(data: Dictionary, render_now: bool) -> void:
+    _lock_steps.clear()
+    _held_latched = false
+    _oled.lock_text = ""
+    _engine.clear_step_sounds()
+    for instrument in INSTRUMENTS:
+        var instrument_id: String = instrument["id"]
+        var row: Array = _pattern[instrument_id]
+        row.fill(Step.OFF)
+        if data["steps"].has(instrument_id):
+            for step in STEP_COUNT:
+                row[step] = data["steps"][instrument_id][step]
+        _locks[instrument_id].clear()
+        _locks[instrument_id].merge(data["locks"][instrument_id].duplicate(true))
+        var settings := DrumSynth.default_parameters(instrument_id)
+        settings.merge(data["sounds"][instrument_id], true)
+        _sound_settings[instrument_id] = settings
+        _sends[instrument_id].merge(data["sends"][instrument_id], true)
+        if render_now:
+            _rebuild_sound(instrument_id)
+        else:
+            _rebuild_sound_in_background(instrument_id)
+        _rebuild_locked_steps(instrument_id)
+    for step in STEP_COUNT:
+        _accents[step] = data["accents"][step]
+    _engine.accent_amount = data["accent_amount"]
+    _swing_slider.value = data["swing"]
+    _apply_effects(data["effects"])
+    _build_knobs()
+    _refresh_steps()
+    _refresh_instrument_labels()
+
+
+## Picks a pattern: right away when stopped, at the end of the loop when
+## playing.
+func _select_slot(slot: int) -> void:
+    if _song_mode:
+        _set_status("Song mode picks the patterns. Turn Song off to choose one.")
+        return
+    if _engine.is_playing and slot != _current_slot:
+        _queued_slot = slot
+        _set_status("Next: %s (at the end of this loop)." % _slot_name(slot))
+    else:
+        _queued_slot = -1
+        _activate_slot(slot, true)
+    _refresh_steps()
+
+
+## Runs on the bar line, just before the next loop's first step is scheduled.
+func _on_loop_start() -> void:
+    if _song_mode and not _song.is_empty():
+        _song_repeats_left -= 1
+        if _song_repeats_left <= 0:
+            _song_row = (_song_row + 1) % _song.size()
+            _enter_song_row(false)
+        _update_song_display()
+    elif _queued_slot >= 0:
+        var slot := _queued_slot
+        _queued_slot = -1
+        _activate_slot(slot, false)
+        _refresh_steps()
+        _set_status("Now playing %s." % _slot_name(slot))
+
+
+func _set_pattern_mode(is_on: bool) -> void:
+    _pattern_mode = is_on
+    _pattern_mode_button.set_pressed_no_signal(is_on)
+    _copy_button.visible = is_on
+    _paste_button.visible = is_on
+    _clear_button.visible = not is_on
+    _clear_all_button.text = "Clear pattern" if is_on else "Clear all"
+    if is_on:
+        _view_bank = _current_slot / 16
+        _set_status("Pattern mode: steps pick patterns, Shift + 1-4 picks bank A-D. P leaves.")
+    _refresh_steps()
+
+
+func _copy_pattern() -> void:
+    _clipboard = _pattern_snapshot()
+    _set_status("Copied %s." % _slot_name(_current_slot))
+
+
+func _paste_pattern() -> void:
+    if _clipboard.is_empty():
+        _set_status("Copy a pattern first.")
+        return
+    _apply_pattern_data(_clipboard.duplicate(true), not _engine.is_playing)
+    _set_status("Pasted into %s." % _slot_name(_current_slot))
+
+
+## The step grid in pattern mode: one button per pattern of the shown bank.
+## The current pattern is lit, patterns with notes are bright, and a pattern
+## waiting for the bar line shows its LED.
+func _refresh_pattern_grid() -> void:
+    _step_label.text = "PATTERNS · BANK %s   (Shift + 1-4 switches bank)" % BANK_NAMES[_view_bank]
+    for index in STEP_COUNT:
+        var slot := _view_bank * 16 + index
+        var button := _step_buttons[index]
+        button.set_pressed_no_signal(slot == _current_slot)
+        button.text = _slot_name(slot)
+        button.modulate = Color.WHITE if _slot_has_content(slot) or slot == _current_slot else Color(1, 1, 1, 0.45)
+        _step_leds[index].color = LED_ON if slot == _queued_slot else LED_OFF
+        _lock_marks[index].visible = false
+        _step_cursors[index].self_modulate.a = 0.0
+
+
+# Song mode: rows of [pattern, repeats, mutes]. Each row plays its pattern
+# `repeats` times with those drums muted, then moves on; the song loops.
+
+
+func _set_song_mode(is_on: bool) -> void:
+    if is_on and _song.is_empty():
+        _set_status("The song is empty. Click Edit Song to add rows first.")
+        _song_mode_button.set_pressed_no_signal(false)
+        return
+    _song_mode = is_on
+    _queued_slot = -1
+    if is_on:
+        _song_row = 0
+        _enter_song_row(not _engine.is_playing)
+    else:
+        _engine.muted.clear()
+        _refresh_instrument_labels()
+    _update_song_display()
+
+
+func _enter_song_row(render_now: bool) -> void:
+    var row: Dictionary = _song[_song_row]
+    _song_repeats_left = row["repeats"]
+    if row["pattern"] != _current_slot:
+        _activate_slot(row["pattern"], render_now)
+    _engine.muted.clear()
+    for instrument_id: String in row["mutes"]:
+        _engine.muted[instrument_id] = true
+    _refresh_instrument_labels()
+    _refresh_steps()
+
+
+func _update_song_display() -> void:
+    if not _song_mode:
+        _oled.home["song"] = ""
+        return
+    var row: Dictionary = _song[_song_row]
+    _oled.home["song"] = "SONG %d/%d · %s · %d/%d" % [_song_row + 1, _song.size(), _slot_name(row["pattern"]),
+        row["repeats"] - _song_repeats_left + 1, row["repeats"]]
+
+
+## The song editor: a dimmed cover (click outside to close) with one line per
+## row: pattern, repeats, a mute toggle per drum, and move / delete buttons.
+func _build_song_editor() -> void:
+    _song_overlay = ColorRect.new()
+    _song_overlay.color = Color(0, 0, 0, 0.6)
+    _song_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+    _song_overlay.visible = false
+    _song_overlay.gui_input.connect(func(event: InputEvent) -> void:
+        var click := event as InputEventMouseButton
+        if click and click.pressed:
+            _song_overlay.visible = false)
+    add_child(_song_overlay)
+    var center := CenterContainer.new()
+    center.set_anchors_preset(Control.PRESET_FULL_RECT)
+    center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _song_overlay.add_child(center)
+    var panel := PanelContainer.new()
+    var style := StyleBoxFlat.new()
+    style.bg_color = Color("26221f")
+    style.set_corner_radius_all(10)
+    style.set_content_margin_all(20)
+    panel.add_theme_stylebox_override("panel", style)
+    center.add_child(panel)
+    _song_rows_box = VBoxContainer.new()
+    _song_rows_box.add_theme_constant_override("separation", 8)
+    panel.add_child(_song_rows_box)
+
+
+func _open_song_editor() -> void:
+    _refresh_song_editor()
+    _song_overlay.visible = true
+
+
+func _refresh_song_editor() -> void:
+    for child in _song_rows_box.get_children():
+        _song_rows_box.remove_child(child)
+        child.queue_free()
+    var title := Label.new()
+    title.text = "SONG   (each row plays its pattern N times with the lit drums muted, then moves on)"
+    _song_rows_box.add_child(title)
+    for index in _song.size():
+        _song_rows_box.add_child(_make_song_row(index))
+    var add_button := Button.new()
+    add_button.text = "+ Add row (%s)" % _slot_name(_current_slot)
+    add_button.focus_mode = Control.FOCUS_NONE
+    add_button.pressed.connect(func() -> void:
+        _song.append({"pattern": _current_slot, "repeats": 2, "mutes": [] as Array[String]})
+        _refresh_song_editor())
+    _song_rows_box.add_child(add_button)
+
+
+func _make_song_row(index: int) -> HBoxContainer:
+    var row: Dictionary = _song[index]
+    var line := HBoxContainer.new()
+    line.add_theme_constant_override("separation", 6)
+    var number := Label.new()
+    number.text = "%d." % (index + 1)
+    number.custom_minimum_size.x = 28
+    line.add_child(number)
+
+    var pattern_menu := OptionButton.new()
+    pattern_menu.focus_mode = Control.FOCUS_NONE
+    for slot in PatternStore.SLOT_COUNT:
+        pattern_menu.add_item(_slot_name(slot) + ("" if _slot_has_content(slot) else " (empty)"))
+    pattern_menu.select(row["pattern"])
+    pattern_menu.item_selected.connect(func(slot: int) -> void: row["pattern"] = slot)
+    line.add_child(pattern_menu)
+
+    var repeats := SpinBox.new()
+    repeats.min_value = 1
+    repeats.max_value = PatternStore.MAX_REPEATS
+    repeats.value = row["repeats"]
+    repeats.suffix = "×"
+    repeats.value_changed.connect(func(value: float) -> void: row["repeats"] = int(value))
+    line.add_child(repeats)
+
+    var mutes_label := Label.new()
+    mutes_label.text = "  Mute:"
+    line.add_child(mutes_label)
+    for instrument in INSTRUMENTS:
+        var instrument_id: String = instrument["id"]
+        var mute := Button.new()
+        mute.text = instrument["name"].get_slice(" ", 0).left(5)
+        mute.tooltip_text = "Mute %s in this row" % instrument["name"]
+        mute.toggle_mode = true
+        mute.focus_mode = Control.FOCUS_NONE
+        mute.button_pressed = row["mutes"].has(instrument_id)
+        _style_button(mute, Color("4a4440"), Color("d9452b"), Color("1c1917"))
+        mute.toggled.connect(func(is_muted: bool) -> void:
+            if is_muted:
+                row["mutes"].append(instrument_id)
+            else:
+                row["mutes"].erase(instrument_id))
+        line.add_child(mute)
+
+    for action: Array in [["↑", -1], ["↓", 1], ["✕", 0]]:
+        var button := Button.new()
+        button.text = action[0]
+        button.focus_mode = Control.FOCUS_NONE
+        button.pressed.connect(_change_song_row.bind(index, action[1]))
+        line.add_child(button)
+    return line
+
+
+## Moves a row up (-1) or down (1), or deletes it (0).
+func _change_song_row(index: int, move: int) -> void:
+    var row: Dictionary = _song[index]
+    _song.remove_at(index)
+    if move != 0:
+        _song.insert(clampi(index + move, 0, _song.size()), row)
+    if _song.is_empty() and _song_mode:
+        _set_song_mode(false)
+        _song_mode_button.set_pressed_no_signal(false)
+    _song_row = mini(_song_row, maxi(0, _song.size() - 1))
+    _refresh_song_editor.call_deferred()
+
+
+## Adds the pattern-mode and song buttons, which are made here rather than in
+## the scene because they share the key-badge look.
+func _build_bank_controls() -> void:
+    var step_header := _clear_button.get_parent()
+    _step_label = step_header.get_child(0)
+    _pattern_mode_button = Button.new()
+    _pattern_mode_button.text = "Patterns"
+    _pattern_mode_button.toggle_mode = true
+    _pattern_mode_button.focus_mode = Control.FOCUS_NONE
+    _pattern_mode_button.custom_minimum_size = Vector2(124, 32)
+    _pattern_mode_button.toggled.connect(_set_pattern_mode)
+    step_header.add_child(_pattern_mode_button)
+    step_header.move_child(_pattern_mode_button, 1)
+    _add_key_badge(_pattern_mode_button, "P")
+    _copy_button = _make_header_button(step_header, "Copy", _copy_pattern)
+    _paste_button = _make_header_button(step_header, "Paste", _paste_pattern)
+
+    var storage_row := _delete_button.get_parent()
+    var gap := Control.new()
+    gap.custom_minimum_size.x = 30
+    storage_row.add_child(gap)
+    _song_mode_button = Button.new()
+    _song_mode_button.text = "Song"
+    _song_mode_button.toggle_mode = true
+    _song_mode_button.focus_mode = Control.FOCUS_NONE
+    _song_mode_button.custom_minimum_size = Vector2(90, 38)
+    _song_mode_button.toggled.connect(_set_song_mode)
+    storage_row.add_child(_song_mode_button)
+    _make_header_button(storage_row, "Edit Song", _open_song_editor)
+    _build_song_editor()
+    _set_pattern_mode(false)
+
+
+func _make_header_button(parent: Node, text: String, action: Callable) -> Button:
+    var button := Button.new()
+    button.text = text
+    button.focus_mode = Control.FOCUS_NONE
+    button.custom_minimum_size = Vector2(90, 32)
+    button.pressed.connect(action)
+    parent.add_child(button)
+    return button
+
+
 # --- Playback ----------------------------------------------------------------
 
 
@@ -1208,6 +1669,10 @@ func _toggle_playback() -> void:
         _engine.stop()
         _record_button.button_pressed = false
     else:
+        if _song_mode:
+            _song_row = 0
+            _enter_song_row(true)
+            _update_song_display()
         _engine.start()
     _play_button.text = "Stop" if _engine.is_playing else "Start"
     _pop(_play_button, 1.2)
@@ -1242,6 +1707,10 @@ func _on_swing_changed(value: float) -> void:
 
 
 func _refresh_steps() -> void:
+    if _pattern_mode:
+        _refresh_pattern_grid()
+        return
+    _step_label.text = "STEPS"
     var row := _selected_row()
     for step in STEP_COUNT:
         var state: int = row[step]
@@ -1408,17 +1877,14 @@ func _save_pattern() -> void:
         _set_status("Type a pattern name first (letters, numbers, spaces, - or _).")
         return
     var replaced := PatternStore.exists(pattern_name)
+    # A project: every pattern slot plus the song.
+    _bank_slots[_current_slot] = _pattern_snapshot()
     var data := {
         "tempo": _tempo_slider.value,
         "master": _master_knob.value,
-        "swing": _swing_slider.value,
-        "accent_amount": _engine.accent_amount,
-        "accents": _accents,
-        "steps": _pattern,
-        "sounds": _sound_settings,
-        "sends": _sends,
-        "effects": _effects_for_saving(),
-        "locks": _locks,
+        "current": _current_slot,
+        "patterns": _bank_slots,
+        "song": _song,
     }
     var error := PatternStore.save_pattern(pattern_name, data)
     if error != OK:
@@ -1440,40 +1906,28 @@ func _load_selected_pattern() -> void:
         _set_status("Could not read \"%s\"." % pattern_name)
         return
 
-    _lock_steps.clear()
-    _held_latched = false
-    _oled.lock_text = ""
-    _engine.clear_step_sounds()
-    for instrument in INSTRUMENTS:
-        var instrument_id: String = instrument["id"]
-        var row: Array = _pattern[instrument_id]
-        row.fill(Step.OFF)
-        _locks[instrument_id].clear()
-        _locks[instrument_id].merge(data["locks"][instrument_id])
-        if data["steps"].has(instrument_id):
-            for step in STEP_COUNT:
-                row[step] = data["steps"][instrument_id][step]
-        var settings := DrumSynth.default_parameters(instrument_id)
-        settings.merge(data["sounds"][instrument_id], true)
-        _sound_settings[instrument_id] = settings
-        _sends[instrument_id].merge(data["sends"][instrument_id], true)
-        _rebuild_sound(instrument_id)
-        _rebuild_locked_steps(instrument_id)
-
-    for step in STEP_COUNT:
-        _accents[step] = data["accents"][step]
-    _engine.accent_amount = data["accent_amount"]
-    _swing_slider.value = data["swing"]
+    if data.has("patterns"):
+        # A whole project replaces every slot and the song.
+        if _song_mode:
+            _set_song_mode(false)
+            _song_mode_button.set_pressed_no_signal(false)
+        _queued_slot = -1
+        _bank_slots.assign(data["patterns"])
+        _song.assign(data["song"])
+        _current_slot = data["current"]
+        var current: Dictionary = _bank_slots[_current_slot]
+        _apply_pattern_data(current if not current.is_empty() else _empty_pattern_with_current_kit(), true)
+        _oled.home["slot"] = _slot_name(_current_slot)
+        _set_status("Loaded project \"%s\"." % pattern_name)
+    else:
+        # A file from before banks: it goes into the current slot.
+        _apply_pattern_data(data, true)
+        _set_status("Loaded \"%s\" into %s." % [pattern_name, _slot_name(_current_slot)])
     _tempo_slider.value = data["tempo"]
     _master_knob.set_value_no_signal(data["master"])
     _engine.master_gain = data["master"]
-    _apply_effects(data["effects"])
     _pattern_name_edit.text = pattern_name
     _oled.home["pattern"] = pattern_name
-    _build_knobs()
-    _refresh_steps()
-    _refresh_instrument_labels()
-    _set_status("Loaded \"%s\"." % pattern_name)
 
 
 func _ask_delete_pattern() -> void:

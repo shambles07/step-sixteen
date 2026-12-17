@@ -55,6 +55,10 @@ var locks := {}
 ## Live mutes and solos: instrument id -> true. While anything is soloed,
 ## only soloed drums play from the pattern. Taps you play always sound.
 var muted := {}
+## Called just before the first step of every loop after the first, so the
+## sequencer can switch patterns (or song rows) exactly on the bar line.
+var on_loop_start := Callable()
+var _steps_scheduled := 0
 var soloed := {}
 var delay: TapeDelay
 ## 0..1: how long the reverb rings (its room size).
@@ -173,6 +177,7 @@ func set_step_sound(instrument_id: String, step: int, samples: PackedFloat32Arra
 func start() -> void:
     is_playing = true
     _next_step_index = 0
+    _steps_scheduled = 0
     _next_step_frame = _frames_written
     _step_markers.clear()
     _heard_marker = []
@@ -236,6 +241,9 @@ func fill() -> void:
     var block_end := block_start + frame_count
 
     while is_playing and _next_step_frame + _swing_delay(_next_step_index) < block_end:
+        if _next_step_index == 0 and _steps_scheduled > 0 and on_loop_start.is_valid():
+            on_loop_start.call()
+        _steps_scheduled += 1
         _schedule_step(_next_step_index, int(_next_step_frame + _swing_delay(_next_step_index)))
         _next_step_index = (_next_step_index + 1) % _step_count
         _next_step_frame += _frames_per_step()

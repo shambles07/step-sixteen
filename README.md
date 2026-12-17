@@ -27,6 +27,10 @@ Step Sixteen is an original design inspired by classic step-sequencer drum machi
 - **Saving:** save, load and delete patterns. Each pattern keeps its steps, sounds, sends and effect settings.
 - **Zoom** from 75% to 200%. The window can also be resized freely.
 
+## Patterns and songs
+
+There are 4 banks (A-D) of 16 patterns, and each pattern keeps its own kit. Press P and click a step button (or press its key) to pick a pattern; while playing, the switch waits for the end of the loop. Click Edit Song to build a song from rows of pattern, repeat count and muted drums, then turn on Song and press Start. Save and Load store the whole project.
+
 ## Keyboard shortcuts
 
 Press **?** (Shift + /) in the app to see this list.
@@ -40,6 +44,8 @@ Press **?** (Shift + /) in the app to see this list.
 | A S D F G H J K | Play a drum and select it |
 | L | Select the accent row |
 | Shift + pad key | Select a pad without playing it |
+| P | Pattern mode: step buttons pick patterns, Shift + 1-4 picks bank A-D |
+| Cmd + C / Cmd + V | Copy / paste a pattern (pattern mode) |
 | Cmd + pad key | Mute / unmute that drum |
 | Ctrl + pad key | Solo / unsolo that drum |
 | 1-8, Q-I | Toggle steps 1-16 of the selected drum |

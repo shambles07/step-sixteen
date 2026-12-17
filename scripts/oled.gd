@@ -22,7 +22,10 @@ const FADE_SPEED := 9.0
 enum Page { HOME, PARAMETER, MESSAGE }
 
 ## Filled in by the sequencer every frame for the Home page.
-var home := {"pattern": "", "tempo": 120.0, "pad": "", "step": -1, "playing": false, "recording": false}
+## "slot" is the pattern slot (A01..D16); "song" is the song position line,
+## shown instead of the pad name while song mode plays ("" when off).
+var home := {"pattern": "", "slot": "A01", "song": "", "tempo": 120.0, "pad": "", "step": -1,
+    "playing": false, "recording": false}
 ## Live values the pictures read.
 var reverb_decay := 0.5
 var reverb_color := 0.0
@@ -116,7 +119,7 @@ func _draw_home(screen: Rect2, alpha: float) -> void:
         return
     var font := get_theme_default_font()
     var top := screen.position
-    var pattern_name: String = home["pattern"] if home["pattern"] != "" else "untitled"
+    var pattern_name: String = "%s  %s" % [home["slot"], home["pattern"] if home["pattern"] != "" else "untitled"]
     draw_string(font, top + Vector2(0, 16), pattern_name.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, screen.size.x * 0.6, 15, _ink(INK, alpha))
     var tempo_text := "%d BPM" % roundi(home["tempo"]) if lock_text == "" else ""
     draw_string(font, top + Vector2(0, 16), tempo_text, HORIZONTAL_ALIGNMENT_RIGHT, screen.size.x, 15, _ink(INK, alpha))
@@ -125,7 +128,8 @@ func _draw_home(screen: Rect2, alpha: float) -> void:
     if home["recording"] and fmod(_time, 0.8) > 0.4:
         state_color = _ink(state_color, 0.3)
     draw_string(font, top + Vector2(0, 38), state, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, _ink(state_color, alpha))
-    draw_string(font, top + Vector2(56, 38), String(home["pad"]).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, screen.size.x - 56, 13, _ink(DIM_INK, alpha))
+    var second_line: String = home["song"] if home["song"] != "" else String(home["pad"]).to_upper()
+    draw_string(font, top + Vector2(56, 38), second_line, HORIZONTAL_ALIGNMENT_LEFT, screen.size.x - 56, 13, _ink(DIM_INK, alpha))
 
     # Sixteen little cells; the current one is filled, beats are taller.
     var cell_width := screen.size.x / 16.0

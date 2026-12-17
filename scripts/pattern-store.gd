@@ -3,7 +3,16 @@ extends RefCounted
 ## folder ("user://"). On macOS that is
 ## ~/Library/Application Support/Godot/app_userdata/Step Sixteen/patterns.
 ##
-## File format (version 5):
+## Since version 6 a file is a whole project: shared settings, 64 pattern
+## slots (banks A-D, 16 each; an empty slot is {}) and the song:
+## {
+##     "version": 6,
+##     "tempo": 120, "master": 0.6, "current": 0,
+##     "patterns": [ { one pattern, as below, without tempo/master }, {}, ... ],
+##     "song": [ { "pattern": 0, "repeats": 2, "mutes": ["kick"] }, ... ]
+## }
+##
+## One pattern (and, before version 6, a whole file) looks like this:
 ## {
 ##     "version": 5,
 ##     "tempo": 120,
@@ -30,7 +39,9 @@ extends RefCounted
 const TapeDelay := preload("res://scripts/tape-delay.gd")
 
 const PATTERN_DIR := "user://patterns"
-const FORMAT_VERSION := 5
+const FORMAT_VERSION := 6
+const SLOT_COUNT := 64
+const MAX_REPEATS := 64
 const SEND_LOCK_IDS := ["send_reverb", "send_delay"]
 const HIGHEST_STEP_VALUE := 3
 const HIGHEST_FX_VALUE := 2  # DrumSynth.Fx: 0 off, 1 ring mod, 2 FM
@@ -81,9 +92,57 @@ static func save_pattern(pattern_name: String, data: Dictionary) -> Error:
 ## "effects", "locks"},
 ## or {} if the file can't be read.
 ## `parameters` maps instrument id -> list of knob ids it accepts.
+##
+## A project file (version 6+) instead returns {"tempo", "master", "current",
+## "song", "patterns"}, where each pattern is checked the same way (or {}).
 static func load_pattern(pattern_name: String, parameters: Dictionary, step_count: int) -> Dictionary:
     var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(_path_for(pattern_name)))
-    if not data is Dictionary or not data.get("steps") is Dictionary:
+    if not data is Dictionary:
+        return {}
+    var version := _number_or(data.get("version"), 1)
+    if data.get("patterns") is Array:
+        return _parse_project(data, parameters, step_count, version)
+    var pattern := parse_pattern(data, parameters, step_count, version)
+    if not pattern.is_empty():
+        pattern["tempo"] = _number_or(data.get("tempo"), 120.0)
+        pattern["master"] = clampf(_number_or(data.get("master"), 0.6), 0.0, 1.0)
+    return pattern
+
+
+static func _parse_project(data: Dictionary, parameters: Dictionary, step_count: int, version: float) -> Dictionary:
+    var patterns: Array[Dictionary] = []
+    for slot in SLOT_COUNT:
+        var entry: Variant = data["patterns"][slot] if slot < data["patterns"].size() else null
+        patterns.append(parse_pattern(entry, parameters, step_count, version) if entry is Dictionary else {})
+    var song: Array[Dictionary] = []
+    var saved_song: Variant = data.get("song")
+    if saved_song is Array:
+        for row: Variant in saved_song:
+            if not row is Dictionary:
+                continue
+            var mutes: Array[String] = []
+            var saved_mutes: Variant = row.get("mutes")
+            if saved_mutes is Array:
+                for instrument_id: Variant in saved_mutes:
+                    if parameters.has(instrument_id):
+                        mutes.append(String(instrument_id))
+            song.append({
+                "pattern": clampi(int(_number_or(row.get("pattern"), 0)), 0, SLOT_COUNT - 1),
+                "repeats": clampi(int(_number_or(row.get("repeats"), 1)), 1, MAX_REPEATS),
+                "mutes": mutes,
+            })
+    return {
+        "tempo": _number_or(data.get("tempo"), 120.0),
+        "master": clampf(_number_or(data.get("master"), 0.6), 0.0, 1.0),
+        "current": clampi(int(_number_or(data.get("current"), 0)), 0, SLOT_COUNT - 1),
+        "patterns": patterns,
+        "song": song,
+    }
+
+
+## Checks one pattern's data. Returns {} if it has no steps at all.
+static func parse_pattern(data: Dictionary, parameters: Dictionary, step_count: int, version: float) -> Dictionary:
+    if not data.get("steps") is Dictionary:
         return {}
 
     var steps := {}
@@ -163,11 +222,9 @@ static func load_pattern(pattern_name: String, parameters: Dictionary, step_coun
             accents[step] = 1 if _to_step_value(saved_accents[step]) == 1 else 0
 
     return {
-        "tempo": _number_or(data.get("tempo"), 120.0),
-        "swing": _load_swing(data),
+        "swing": _load_swing(data, version),
         "accent_amount": clampf(_number_or(data.get("accent_amount"), 0.5), 0.0, 1.0),
         "accents": accents,
-        "master": clampf(_number_or(data.get("master"), 0.6), 0.0, 1.0),
         "steps": steps,
         "sounds": sounds,
         "sends": sends,
@@ -178,9 +235,9 @@ static func load_pattern(pattern_name: String, parameters: Dictionary, step_coun
 
 ## Version 2 stored swing as 0 (straight) .. 1 (heaviest, 75%); version 3
 ## stores where the off-beat lands, 0.2 .. 0.8 with 0.5 straight.
-static func _load_swing(data: Dictionary) -> float:
+static func _load_swing(data: Dictionary, version: float) -> float:
     var swing := _number_or(data.get("swing"), 0.5)
-    if _number_or(data.get("version"), 1) < 3:
+    if version < 3:
         swing = 0.5 + clampf(swing, 0.0, 1.0) * 0.25
     return clampf(swing, 0.2, 0.8)
 

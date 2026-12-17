@@ -330,7 +330,7 @@ theme_override_constants/separation = 10
 unique_name_in_owner = true
 custom_minimum_size = Vector2(240, 38)
 layout_mode = 2
-placeholder_text = "Pattern name"
+placeholder_text = "Project name"
 max_length = 40
 
 [node name="SaveButton" type="Button" parent="Margin/Layout/StorageRow"]
